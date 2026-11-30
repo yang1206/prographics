@@ -11,6 +11,8 @@
 #include <QScopedValueRollback>
 #include <QVector2D>
 #include <QWheelEvent>
+#include <QAction>
+#include <QToolBar>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -101,6 +103,98 @@ private:
     LineChart& m_chart;
 };
 
+// QToolBar keeps overflowing actions accessible from its extension menu.
+class LineLegend final : public QToolBar {
+public:
+    explicit LineLegend(QWidget* parent) : QToolBar(parent) {
+        setMovable(false);
+        setFloatable(false);
+        setIconSize({18, 10});
+        setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        setAttribute(Qt::WA_NoMousePropagation);
+        setContentsMargins(0,0,0,0);
+    }
+
+    std::optional<QStringList> filter;
+    std::function<void()> changed;
+
+    bool allows(const QString& id) const {
+        const auto entry = entries.constFind(id);
+        return entry == entries.cend() || entry->selected;
+    }
+
+    void restrictTo(std::optional<QStringList> ids) {
+        filter = std::move(ids);
+        for (auto it = entries.begin(); it != entries.end();) {
+            if (filter && !filter->contains(it.key())) {
+                delete it->action;
+                it = entries.erase(it);
+            } else ++it;
+        }
+    }
+
+    void resetEntries() {
+        for (const auto& entry : std::as_const(entries)) delete entry.action;
+        entries.clear();
+    }
+
+    void observe(const LineChart::Series& s) {
+        if (filter && !filter->contains(s.id)) return;
+        auto& entry = entries[s.id];
+        if (!entry.action) {
+            entry.action = addAction(QString());
+            entry.action->setObjectName(QStringLiteral("legend.") + s.id);
+            entry.action->setCheckable(true);
+            connect(entry.action, &QAction::triggered, this, [this,id=s.id](bool checked) {
+                auto& item = entries[id];
+                item.selected = checked;
+                refresh(item);
+                changed();
+            });
+        }
+        const auto& name = s.name.isEmpty() ? s.id : s.name;
+        if (entry.name == name && entry.color == s.color && entry.allowed == s.visible) return;
+        if (entry.name != name) {
+            entry.name = name;
+            entry.action->setText(QString(name).replace('&',QStringLiteral("&&")));
+        }
+        entry.allowed = s.visible;
+        entry.color = s.color;
+        refresh(entry);
+    }
+
+    void setTextColor(QColor color) {
+        if (color == textColor) return;
+        textColor = color;
+        setStyleSheet(QStringLiteral("QToolBar { border: 0; padding: 0; spacing: 1px; } "
+            "QToolButton { color: %1; background: transparent; border: 0; padding: 2px; } "
+            "QToolButton:!checked { color: #888888; } QToolButton:hover { border-bottom: 1px solid #888888; }").arg(color.name()));
+    }
+
+private:
+    struct Entry {
+        QAction* action = nullptr;
+        QString name;
+        QColor color;
+        bool allowed = true;
+        bool selected = true;
+    };
+    QHash<QString,Entry> entries;
+    QColor textColor;
+
+    static void refresh(Entry& entry) {
+        const bool visible = entry.allowed && entry.selected;
+        QPixmap swatch(18,10);
+        swatch.fill(Qt::transparent);
+        QPainter painter(&swatch);
+        painter.fillRect(0,4,18,2,visible ? entry.color : QColor(Qt::gray));
+        painter.end();
+        entry.action->setIcon(QIcon(swatch));
+        entry.action->setEnabled(entry.allowed);
+        entry.action->setChecked(visible);
+    }
+};
+
 struct LineChart::Gpu {
     QOpenGLShaderProgram program;
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
@@ -177,6 +271,7 @@ bool LineChart::setSeries(QVector<Series> series) {
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
     m_series=std::move(series);
+    if (m_legend) for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
     m_dataX=count ? expanded(xmin,xmax,false) : Range{};
     m_dataY=count ? expanded(ymin,ymax,false) : Range{};
     m_dirty=true;
@@ -185,16 +280,49 @@ bool LineChart::setSeries(QVector<Series> series) {
     update(); updateOverlay(); emit cursorsChanged();
     return true;
 }
-void LineChart::clear() { setSeries({}); clearCursors(); }
+void LineChart::clear() {
+    if (m_legend) m_legend->resetEntries();
+    setSeries({}); clearCursors();
+}
+void LineChart::setLegendEnabled(bool enabled) { configureLegend(enabled,std::nullopt); }
+void LineChart::setLegendEnabled(bool enabled,const QStringList& ids) { configureLegend(enabled,ids); }
+void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
+    if (!enabled && !m_legend) return;
+    if (enabled) {
+        if (!m_legend) {
+            m_legend = new LineLegend(this);
+            m_legend->changed = [this] { visibilityChanged(); };
+        }
+        m_legend->restrictTo(std::move(ids));
+        for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
+        m_legend->show();
+    } else {
+        delete m_legend;
+        m_legend = nullptr;
+    }
+    m_layout->valid = false;
+    updateCoordinateLayout();
+    visibilityChanged();
+}
+bool LineChart::isDrawable(const Series& s) const {
+    return s.visible && (!m_legend || m_legend->allows(s.id));
+}
+void LineChart::visibilityChanged() {
+    m_hover.reset(); update(); updateOverlay(); emit cursorsChanged();
+}
 bool LineChart::setSeriesVisible(const QString& id,bool visible) {
     for (auto& s:m_series) if (s.id==id) {
-        s.visible=visible; m_hover.reset(); update(); updateOverlay(); emit cursorsChanged(); return true;
+        s.visible=visible;
+        if (m_legend) m_legend->observe(s);
+        visibilityChanged(); return true;
     }
     return false;
 }
 bool LineChart::setSeriesColor(const QString& id,const QColor& color) {
     if (!color.isValid()) return false;
-    for (auto& s:m_series) if (s.id==id) { s.color=color; update(); return true; }
+    for (auto& s:m_series) if (s.id==id) {
+        s.color=color; if (m_legend) m_legend->observe(s); update(); return true;
+    }
     return false;
 }
 QRectF LineChart::chartDataRect() const { return QRectF(QPointF(m_x.min,m_y.min),QPointF(m_x.max,m_y.max)); }
@@ -228,7 +356,7 @@ bool LineChart::setViewRangeAt(Range x,Range y,QPointF pixel,QPointF data,Qt::Or
 }
 void LineChart::fitToData(Qt::Orientations axes) {
     double xmin=std::numeric_limits<double>::infinity(),xmax=-xmin,ymin=xmin,ymax=-xmin;
-    for (const auto& s:m_series) if (s.visible && !s.y.isEmpty()) {
+    for (const auto& s:m_series) if (isDrawable(s) && !s.y.isEmpty()) {
         xmin=std::min(xmin,xAt(s,0)); xmax=std::max(xmax,xAt(s,s.y.size()-1));
         for (double v:s.y) { ymin=std::min(ymin,v); ymax=std::max(ymax,v); }
     }
@@ -278,7 +406,9 @@ void LineChart::updateCoordinateLayout() {
     const double gap=6+stroke/2,nameGap=6;
     const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
-    const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,int(w-2*pad));
+    const int legendHeight=m_legend ? m_legend->fontMetrics().height()+10 : 0;
+    const int titleWidth=std::max(0,int(w-2*pad)-(m_legend ? 48 : 0));
+    const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
     bool showXName=cfg.names.enabled && cfg.names.x.visible && !xName.isEmpty();
     bool showYName=cfg.names.enabled && cfg.names.y.visible && !yName.isEmpty();
@@ -337,7 +467,8 @@ void LineChart::updateCoordinateLayout() {
         if(showY && plot.width()<xNameWidth+2*gap) xTitleRow=std::max(xTitleRow,yHeight/2+4);
         const double yTitleGap=showY?std::max(gap,yHeight/2+nameGap):gap;
         QMarginsF needed(pad+std::max(showY?yWidth+gap:0.0,showX?xWidth/2:0.0),
-            pad+std::max(showY?yHeight/2:0.0,showYName?yTitleGap+yNameHeight:0.0),
+            pad+std::max({showY?yHeight/2:0.0,showYName?yTitleGap+yNameHeight:0.0,
+                          m_legend?legendHeight+yTitleGap:0.0}),
             pad+(showX?xWidth/2:0.0),
             pad+std::max({showY?yHeight/2:0.0,showX?xRow+xHeight:0.0,showXName?xTitleRow+xNameHeight:0.0}));
         if(h<=needed.top()+needed.bottom()+1) {
@@ -354,6 +485,12 @@ void LineChart::updateCoordinateLayout() {
         margins=needed;
     }
     applyMargins(margins); const auto plot=plotRect(); locate(plot);
+    if (m_legend) {
+        const int left=qCeil(pad+(showYName ? yNameMetrics.boundingRect(yName).width()+nameGap : 0));
+        m_legend->setTextColor(cfg.ticks.x.style.color);
+        m_legend->setGeometry(left,qCeil(pad),std::max(0,int(w-pad)-left),
+                              std::clamp(int(plot.top()-pad-gap),0,legendHeight));
+    }
     layout.labels.clear(); QVector<QRectF> occupied;
     const auto add=[&](const QString& text,const QFont& font,const QColor& color,QPointF anchor,Qt::Alignment alignment) {
         if(text.isEmpty()) return false;
@@ -393,7 +530,7 @@ bool LineChart::setCursor(int which,const QString& id,qsizetype index) {
 std::optional<LineChart::Sample> LineChart::cursor(int which) const {
     if (which<0 || which>1) return {};
     const auto& c=m_cursors[which]; const auto* s=findSeries(c.id);
-    if (!s || !s->visible || c.index<0 || c.index>=s->y.size()) return {};
+    if (!s || !isDrawable(*s) || c.index<0 || c.index>=s->y.size()) return {};
     return Sample{s->id,c.index,xAt(*s,c.index),s->y[c.index]};
 }
 void LineChart::clearCursors() { m_cursors[0]={}; m_cursors[1]={}; updateOverlay(); emit cursorsChanged(); }
@@ -405,7 +542,7 @@ std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double rad
     const double dx=(m_x.max-m_x.min)*radius/plot.width();
     double distance=radius*radius;
     std::optional<Sample> result;
-    for (const auto& s:m_series) if (s.visible && !s.y.isEmpty()) {
+    for (const auto& s:m_series) if (isDrawable(s) && !s.y.isEmpty()) {
         const double low=value->x()-dx, high=value->x()+dx;
         qsizetype first=0,last=s.y.size();
         if (!s.x.isEmpty()) {
@@ -587,7 +724,7 @@ void LineChart::paintGLObjects() {
     // 把线宽、单点大小与像素取整纳入边缘余量，保留中心在范围外但仍覆盖绘图区的笔画。
     const double padding=plot.width()>0 ? (m_x.max-m_x.min)/plot.width()*
         (std::max(3*dpr,double(lineWidth))*0.5+1)/dpr : 0;
-    for (qsizetype i=0;i<m_series.size();++i) if (m_series[i].visible && g.spans[i].second) {
+    for (qsizetype i=0;i<m_series.size();++i) if (isDrawable(m_series[i]) && g.spans[i].second) {
         const auto& s=m_series[i];
         const auto visible=visibleSpan(s.y.size(),m_x.min-padding,m_x.max+padding,
                                       [&](qsizetype index) { return xAt(s,index); });

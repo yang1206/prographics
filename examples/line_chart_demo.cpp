@@ -151,20 +151,13 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     chart->setAxisName('x',QStringLiteral("时间"),QStringLiteral("μs"));
     chart->setAxisName('y',QStringLiteral("幅值"),QStringLiteral("a.u."));
     layout->addWidget(chart,1);
-    auto* legend=new QHBoxLayout;
-    for (const auto& s:seriesLayout(false)) {
-        auto* visible=new QCheckBox(s.id); visible->setChecked(true); visible->setObjectName("visible"+s.id);
-        visible->setStyleSheet(QStringLiteral("color: %1").arg(s.color.name())); legend->addWidget(visible);
-        QObject::connect(visible,&QCheckBox::toggled,chart,[chart,id=s.id](bool on) { chart->setSeriesVisible(id,on); });
-    }
-    legend->addStretch(); layout->addLayout(legend);
+    chart->setLegendEnabled(true);
     auto* instructions=new QLabel(QStringLiteral("滚轮：以鼠标为中心缩放 · 左键拖动：平移 · Shift：仅 X · Ctrl：仅 Y · 双击 / Home：全幅\n"
         "开启双游标后：Alt + 左键放置 / 拖动 A，Alt + 右键放置 / 拖动 B · Esc 清除游标 · 换帧保留当前视图"));
     instructions->setWordWrap(true); layout->addWidget(instructions);
     auto generator=std::make_shared<QRandomGenerator>(randomSeed);
-    auto load=[window,chart,source,generator] {
+    auto load=[chart,source,generator] {
         auto batch=randomSeries(source->currentIndex()==1,*generator);
-        for (auto& s:batch) s.visible=window->findChild<QCheckBox*>("visible"+s.id)->isChecked();
         return chart->setSeries(std::move(batch));
     };
     auto* feed=new LineDemoFeed(chart,load,window);

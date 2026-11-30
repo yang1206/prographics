@@ -7,6 +7,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
+#include <QMenu>
+#include <QToolBar>
+#include <QToolButton>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QOpenGLFunctions_4_1_Core>
@@ -118,6 +121,7 @@ private:
         source->setCurrentIndex(0);
         check(chart && chart->isValid(),"real OpenGL widget initialized");
         if(!chart->isValid()) { finish(); return; }
+        legendChecks();
         auto* presentation=window->findChild<QComboBox*>("linePresentation");
         check(presentation!=nullptr,"demo provides wide and large-font layouts");
         if(presentation) {
@@ -197,6 +201,57 @@ private:
                 QTimer::singleShot(250,this,[this] { precision(); });
             });
         });
+    }
+    void legendChecks() {
+        auto frame=makeLineDemoSeries(false,0);
+        chart->setSeries(frame);
+        chart->setViewRange({0,20.47},{-5,24});
+        chart->grabFramebuffer();
+        const auto uploads=chart->dataUploadCount();
+        const auto plot=chart->plotRect();
+        auto* bar=chart->findChild<QToolBar*>();
+        auto* action=chart->findChild<QAction*>("legend.CH8");
+        auto* button=bar && action?qobject_cast<QToolButton*>(bar->widgetForAction(action)):nullptr;
+        check(button && button->isVisible(),"waveform legend provides a clickable series entry");
+        if(!button) return;
+        const QPointF spike=chart->mapFromChart({(256+7*173)*0.01,19.3}).value();
+        chart->setCursor(0,"CH8",256+7*173);
+        button->click();
+        const auto hiddenImage=chart->grabFramebuffer();
+        check(!action->isChecked() && !chart->cursor(0) && !chart->sampleAt(spike,2) &&
+              !coloredAt(hiddenImage,spike,frame.last().color),"legend excludes hidden waveform from rendering, picking and cursor");
+        check(uploads==chart->dataUploadCount() && plot==chart->plotRect() &&
+              near(chart->xRange().min,0) && near(chart->xRange().max,20.47) &&
+              near(chart->yRange().min,-5) && near(chart->yRange().max,24),"legend click preserves zoom and cached vertices");
+        for(int i=0;i<8;++i) {
+            auto next=makeLineDemoSeries(false,i);
+            if(i==2) next.last().y.clear();
+            if(i==3) next.removeLast();
+            if(i==4) next.clear();
+            chart->setSeries(std::move(next));
+            chart->grabFramebuffer();
+            check(!action->isChecked() && !chart->cursor(0) && plot==chart->plotRect(),
+                  "legend retains selection and geometry through snapshot "+QString::number(i));
+        }
+        chart->fitToData();
+        check(chart->yRange().max<19.3,"explicit fit excludes legend-hidden series");
+        chart->setSeriesVisible("CH8",false);
+        chart->setSeriesVisible("CH8",true);
+        check(!action->isChecked(),"frame visibility and user choice are independent");
+        const auto beforeRestore=chart->dataUploadCount();
+        button->click(); chart->grabFramebuffer();
+        check(chart->cursor(0).has_value() && chart->dataUploadCount()==beforeRestore,"legend restores cached curve and cursor");
+        chart->setFixedWidth(200); QApplication::processEvents(); chart->grabFramebuffer();
+        auto* overflow=bar->findChild<QToolButton*>("qt_toolbar_ext_button");
+        check(overflow && overflow->isVisible() && overflow->menu() && overflow->menu()->actions().contains(action),
+              "narrow legend offers last series in overflow menu");
+        chart->setMinimumWidth(200); chart->setMaximumWidth(QWIDGETSIZE_MAX);
+        chart->setLegendEnabled(true,{"CH1"});
+        check(!chart->findChild<QAction*>("legend.CH8") && chart->findChild<QAction*>("legend.CH1"),"legend filters by series ID");
+        chart->findChild<QAction*>("legend.CH1")->trigger();
+        chart->clear(); chart->setSeries(frame);
+        check(chart->findChild<QAction*>("legend.CH1")->isChecked(),"explicit clear resets legend choices");
+        chart->setLegendEnabled(true); chart->fitToData(); QApplication::processEvents();
     }
     bool coloredAt(const QImage& image,QPointF logical,QColor color,double radius=2) {
         const double dpr=chart->devicePixelRatioF();

@@ -6,6 +6,7 @@
 
 namespace ProGraphics {
 class LineChartOverlay;
+class LineLegend;
 
 /// 通用多序列折线图。数据和交互接口均在控件所属线程调用。
 class PROGRAPHICS_EXPORT LineChart : public Coordinate2D {
@@ -36,6 +37,9 @@ public:
     void clear();
     bool setSeriesVisible(const QString& id, bool visible);
     bool setSeriesColor(const QString& id, const QColor& color);
+    /// 默认关闭。单参数版本列出所有已见序列；双参数版本仅列出指定 ID。
+    void setLegendEnabled(bool enabled);
+    void setLegendEnabled(bool enabled, const QStringList& ids);
 
     Range xRange() const { return m_x; }
     Range yRange() const { return m_y; }
@@ -93,6 +97,9 @@ private:
     void updateOverlay();
     void cleanupGL();
     void moveCursor(int cursor, QPointF position);
+    void configureLegend(bool enabled, std::optional<QStringList> ids);
+    bool isDrawable(const Series& series) const;
+    void visibilityChanged();
 
     QVector<Series> m_series;
     Range m_x, m_y, m_dataX, m_dataY;
@@ -106,6 +113,7 @@ private:
     std::optional<Sample> m_hover;
     std::optional<QPointF> m_hoverPosition;
     LineChartOverlay* m_overlay = nullptr;
+    LineLegend* m_legend = nullptr;
     std::unique_ptr<Gpu> m_gpu;
     std::unique_ptr<Layout> m_layout;
     QMetaObject::Connection m_contextConnection;
