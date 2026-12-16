@@ -24,20 +24,22 @@ namespace ProGraphics {
              std::isfinite(rect.width()) && std::isfinite(rect.height());
     }
 
-    QPointF toData(const QPointF& point, const QRectF& plot, const QRectF& data) {
+  }
+    QPointF Coordinate2D::toData(const QPointF& point, const QRectF& plot, const QRectF& data) {
       return {
         std::lerp(data.left(), data.right(), (point.x() - plot.left()) / plot.width()),
         std::lerp(data.top(), data.bottom(), (plot.bottom() - point.y()) / plot.height())
       };
     }
 
-    QPointF toWidget(const QPointF& point, const QRectF& plot, const QRectF& data) {
+    QPointF Coordinate2D::toWidget(const QPointF& point, const QRectF& plot, const QRectF& data) {
       return {
         std::lerp(plot.left(), plot.right(), (point.x() - data.left()) / data.width()),
         std::lerp(plot.bottom(), plot.top(), (point.y() - data.top()) / data.height())
       };
     }
 
+  namespace {
     QPainterPath lassoPath(const QPolygonF& points) {
       QPainterPath path;
       path.setFillRule(Qt::OddEvenFill);

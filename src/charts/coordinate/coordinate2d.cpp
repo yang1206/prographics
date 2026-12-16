@@ -194,6 +194,21 @@ namespace ProGraphics {
     setConfig(m_config);
   }
 
+  void Coordinate2D::invalidateCoordinateText() {
+    if (m_textLayer) m_textLayer->invalidate();
+  }
+
+  void Coordinate2D::paintCoordinateGeometry() {
+    drawCoordinateGeometry(m_camera.getProjectionMatrix(),m_camera.getViewMatrix(),*m_gridSystem);
+  }
+
+  void Coordinate2D::drawCoordinateGeometry(const QMatrix4x4& projection,const QMatrix4x4& model,Grid& grid) {
+    m_program->setUniformValue("projection", projection);
+    m_program->setUniformValue("view", model);
+    if (m_config.axis.enabled) m_axisSystem->render(projection, model);
+    if (m_config.grid.enabled) grid.render(projection, model);
+  }
+
   void Coordinate2D::paintGLObjects() {
     updateCoordinateLayout();
     const QMatrix4x4 model = m_camera.getViewMatrix();
@@ -207,11 +222,8 @@ namespace ProGraphics {
       if (renderOptions().geometry) {
         glEnable(GL_BLEND);
         m_program->bind();
-        m_program->setUniformValue("projection", projection);
-        m_program->setUniformValue("view", model);
         m_program->setUniformValue("model", QMatrix4x4());
-        if (m_config.axis.enabled) m_axisSystem->render(projection, model);
-        if (m_config.grid.enabled) m_gridSystem->render(projection, model);
+        paintCoordinateGeometry();
         m_program->release();
       }
     }

@@ -14,6 +14,10 @@ find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL)
 
 
+add_executable(ProGraphicsPanels panel_demo.cpp)
+target_link_libraries(ProGraphicsPanels PRIVATE ProGraphics::ProGraphics Qt6::Widgets Qt6::OpenGLWidgets)
+target_compile_definitions(ProGraphicsPanels PRIVATE PROGRAPHICS_IMPORTS)
+
 # 单独添加主要文件
 list(APPEND EXAMPLE_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/mainwindow.h"

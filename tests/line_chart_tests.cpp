@@ -20,8 +20,80 @@ void wheel(LineChart& c, QPointF p, Qt::KeyboardModifiers mods = {}) {
     QWheelEvent e(p, c.mapToGlobal(p), {}, {0,120}, {}, mods, Qt::NoScrollPhase, false);
     QApplication::sendEvent(&c, &e);
 }
+void testPanels() {
+    LineChart grid;
+    grid.resize(1280,960);
+    CHECK(grid.setPanelGrid(4,2));
+    QVector<LineChart::Series> batch(8);
+    for (int i=0;i<8;++i) {
+        batch[i].id=QString::number(i);
+        batch[i].xStep=0.01;
+    }
+    for (int count:{1024,4096,131072}) {
+        for (int i=0;i<8;++i) {
+            batch[i].y.fill(0,count);
+            batch[i].y[count/2]=i+1;
+        }
+        CHECK(grid.setSeries(batch));
+        grid.fitToData();
+        CHECK(grid.series()[7].y.constData()==batch.at(7).y.constData());
+        CHECK(grid.panelRange(7).bottom()>=8);
+        for (int i=0;i<8;++i) {
+            const auto plot=grid.panelPlotRect(i);
+            CHECK(plot.isValid() && grid.panelAt(plot.center())==i);
+            CHECK(int(plot.center().x()/640)==i%2 && int(plot.center().y()/240)==i/2);
+            const auto px=grid.mapFromPanel(i,{1,0});
+            CHECK(px);
+            near(grid.mapToPanel(i,*px)->x(),1);
+        }
+        const auto spike=grid.mapFromPanel(7,{count/2*0.01,8});
+        CHECK(spike);
+        const auto raw=grid.sampleAt(*spike,1);
+        CHECK(raw && raw->index==count/2 && raw->seriesId=="7");
+        batch[3].y.clear();
+        CHECK(grid.setSeries(batch) && grid.series()[3].y.isEmpty());
+        CHECK(grid.series()[4].y[count/2]==5);
+    }
+    auto center=grid.panelPlotRect(0).center();
+    const auto anchor=grid.mapToPanel(0,center).value();
+    const auto old=grid.panelRange(1);
+    wheel(grid,center);
+    near(grid.mapToPanel(0,center)->x(),anchor.x());
+    near(grid.mapToPanel(0,center)->y(),anchor.y());
+    CHECK(grid.panelRange(1).width()<old.width());
+    near(grid.panelRange(1).height(),old.height());
+    grid.setLinkedAxes({});
+    const auto separate=grid.panelRange(1);
+    const auto plot=grid.panelPlotRect(0);
+    const auto before=grid.panelRange(0);
+    wheel(grid,{plot.left()-3,plot.center().y()});
+    CHECK(grid.panelRange(0).height()<before.height());
+    near(grid.panelRange(0).width(),before.width());
+    mouse(grid,QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton);
+    mouse(grid,QEvent::MouseMove,center+QPointF(30,10),Qt::NoButton,Qt::LeftButton);
+    mouse(grid,QEvent::MouseButtonRelease,center,Qt::LeftButton,{});
+    CHECK(grid.panelRange(0).left()!=before.left() && grid.panelRange(1)==separate);
+    mouse(grid,QEvent::MouseButtonPress,center,Qt::RightButton,Qt::RightButton);
+    near(grid.panelRange(0).left(),0);
+    grid.setLinkedAxes(Qt::Horizontal|Qt::Vertical);
+    CHECK(grid.setPanelRange(2,{0,42},{-10,10}));
+    CHECK(grid.panelRange(7)==grid.panelRange(2));
+    mouse(grid,QEvent::MouseButtonPress,{640,100},Qt::LeftButton,Qt::LeftButton);
+    mouse(grid,QEvent::MouseMove,{800,100},Qt::NoButton,Qt::LeftButton);
+    mouse(grid,QEvent::MouseButtonRelease,{800,100},Qt::LeftButton,{});
+    CHECK(grid.panelPlotRect(0).width()>grid.panelPlotRect(1).width());
+    CHECK(grid.setPanelWeights({1,1,1,1},{1,2}));
+    CHECK(grid.panelPlotRect(0).width()<grid.panelPlotRect(1).width());
+    CHECK(grid.maximizePanel(3) && !grid.panelPlotRect(1).isValid());
+    CHECK(grid.maximizePanel(-1) && grid.panelPlotRect(1).isValid());
+    grid.clear();
+    CHECK(grid.series().isEmpty());
+    CHECK(grid.setPanelGrid(0,0));
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    testPanels();
     LineChart manual;
     CHECK(manual.setViewRange({100,200},{-5,5}));
     LineChart::Series initial; initial.id="initial"; initial.y={0,1};

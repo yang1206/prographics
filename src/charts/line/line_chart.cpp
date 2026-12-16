@@ -62,6 +62,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        if (m_chart.m_panels) { m_chart.paintTimeCursor(p); return; }
         const QRectF plot = m_chart.plotRect().intersected(QRectF(rect()));
         if (!plot.isValid()) return;
         p.setClipRect(plot);
@@ -202,6 +203,7 @@ struct LineChart::Gpu {
     QVector<QPair<int,int>> spans;
     QVector<QVector4D> vertices;
     int capacity = 0;
+    std::vector<std::unique_ptr<Grid>> grids;
     GLfloat lineWidthRange[2]{1,1};
 };
 
@@ -213,7 +215,47 @@ struct LineChart::Layout {
     int dpiX=0,dpiY=0;
     QFont appFont;
     QVector<TextRenderer::ScreenLabel> labels;
+    QRect cell;
+    QRectF plot;
+    QVector<AxisTicks::Tick> xs,ys;
+    Range fitX,fitY,viewX,viewY;
+    QMatrix4x4 projection;
+    Qt::Orientations initialized;
+    bool hasData=false, gridDirty=true;
     bool valid=false,updating=false;
+};
+
+struct LineChart::Panels {
+    QVector<double> rows,columns;
+    QVector<Layout> items;
+    Qt::Orientations linked=Qt::Horizontal;
+    int maximized=-1, drag=-1;
+    // 正数为列边界，负数为行边界。
+    int divider=0;
+    int dividerAt(QPointF pos) const {
+        if (maximized>=0) return 0;
+        for (int i=1;i<columns.size();++i)
+            if (std::abs(items.at(i).cell.left()-pos.x())<=4) return i;
+        for (int i=1;i<rows.size();++i)
+            if (std::abs(items.at(i*columns.size()).cell.top()-pos.y())<=4) return -i;
+        return 0;
+    }
+    void moveDivider(QPointF pos) {
+        const bool column=divider>0;
+        auto& weights=column?columns:rows;
+        const int i=std::abs(divider);
+        const int stride=column?1:int(columns.size());
+        const auto span=items.at((i-1)*stride).cell.united(items.at(i*stride).cell);
+        const double length=column?span.width():span.height();
+        const double offset=column?pos.x()-span.left():pos.y()-span.top();
+        if (length<=0) return;
+        const double minimum=std::min(0.5,(column?100:80)/length);
+        const double sum=weights[i-1]+weights[i];
+        weights[i-1]=sum*std::clamp(offset/length,minimum,1-minimum);
+        weights[i]=sum-weights[i-1];
+    }
+    std::optional<double> time;
+    bool contains(int i) const { return i>=0 && i<items.size(); }
 };
 
 bool LineChart::valid(Range r) {
@@ -251,6 +293,8 @@ void LineChart::cleanupGL() {
 }
 
 bool LineChart::setSeries(QVector<Series> series) {
+    if (m_panels && series.size()>m_panels->items.size()) return false;
+    QVector<QPair<Range,Range>> bounds;
     QSet<QString> ids;
     double xmin=std::numeric_limits<double>::infinity(), xmax=-xmin, ymin=xmin, ymax=-xmin;
     qsizetype count=0;
@@ -261,12 +305,19 @@ bool LineChart::setSeries(QVector<Series> series) {
             (s.x.isEmpty() && (!std::isfinite(s.xStart) || !std::isfinite(s.xStep) || s.xStep<=0))) return false;
         if (s.y.size()>(std::numeric_limits<int>::max()/int(sizeof(QVector4D)))-count) return false;
         count+=s.y.size();
+        double low=std::numeric_limits<double>::infinity(),high=-low;
         double previous=-std::numeric_limits<double>::infinity();
         for (qsizetype i=0;i<s.y.size();++i) {
             double x=xAt(s,i), y=s.y[i];
             if (!std::isfinite(x) || !std::isfinite(y) || x<previous) return false;
             previous=x; xmin=std::min(xmin,x); xmax=std::max(xmax,x);
-            ymin=std::min(ymin,y); ymax=std::max(ymax,y);
+            low=std::min(low,y); high=std::max(high,y);
+        }
+        ymin=std::min(ymin,low); ymax=std::max(ymax,high);
+        if (m_panels && !s.y.isEmpty()) {
+            bounds.append({expanded(xAt(s,0),previous,false),expanded(low,high,true)});
+        } else if (m_panels) {
+            bounds.append({Range{},Range{}});
         }
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
@@ -275,6 +326,23 @@ bool LineChart::setSeries(QVector<Series> series) {
     m_dataX=count ? expanded(xmin,xmax,false) : Range{};
     m_dataY=count ? expanded(ymin,ymax,false) : Range{};
     m_dirty=true;
+    if (m_panels) {
+        for (int i=0;i<m_panels->items.size();++i) {
+            auto& item=m_panels->items[i];
+            item.hasData=i<m_series.size() && !m_series.at(i).y.isEmpty();
+            if (item.hasData) {
+                item.fitX=bounds[i].first;
+                item.fitY=bounds[i].second;
+                if (!item.initialized.testFlag(Qt::Horizontal)) item.viewX=item.fitX;
+                if (!item.initialized.testFlag(Qt::Vertical)) item.viewY=item.fitY;
+                item.initialized=Qt::Horizontal|Qt::Vertical;
+            }
+        }
+        if (m_initialFit && count) fitToData();
+        else layoutPanels();
+        update(); updateOverlay();
+        return true;
+    }
     if (m_initialFit && count) fitToData();
     m_hover=m_hoverEnabled && m_hoverPosition && !m_panning && m_dragCursor<0 ? sampleAt(*m_hoverPosition) : std::nullopt;
     update(); updateOverlay(); emit cursorsChanged();
@@ -287,6 +355,7 @@ void LineChart::clear() {
 void LineChart::setLegendEnabled(bool enabled) { configureLegend(enabled,std::nullopt); }
 void LineChart::setLegendEnabled(bool enabled,const QStringList& ids) { configureLegend(enabled,ids); }
 void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
+    if (m_panels && enabled) return;
     if (!enabled && !m_legend) return;
     if (enabled) {
         if (!m_legend) {
@@ -327,34 +396,41 @@ bool LineChart::setSeriesColor(const QString& id,const QColor& color) {
 }
 QRectF LineChart::chartDataRect() const { return QRectF(QPointF(m_x.min,m_y.min),QPointF(m_x.max,m_y.max)); }
 bool LineChart::setViewRange(Range x,Range y) {
+    if (m_panels) return false;
     return setViewRangeAt(x,y,{},{},{});
 }
-bool LineChart::setViewRangeAt(Range x,Range y,QPointF pixel,QPointF data,Qt::Orientations anchoredAxes) {
+bool LineChart::setViewRangeAt(Range x,Range y,QPointF pixel,QPointF value,Qt::Orientations anchoredAxes) {
     if (!valid(x) || !valid(y)) return false;
     m_initialFit=false;
     if (!anchoredAxes && x.min==m_x.min && x.max==m_x.max && y.min==m_y.min && y.max==m_y.max) return true;
     const auto previousX=m_x,previousY=m_y;
     m_x=x; m_y=y;
-    // 刻度字宽会改变绘图区；用最终绘图区校正锚点，只在收敛后发出一次范围变更。
-    for(int pass=0;;++pass) {
-        updateTicks();
-        if(!anchoredAxes || pass==8) break;
-        const auto mapped=mapToChart(pixel),projected=mapFromChart(data);
-        if(!mapped || !projected) break;
-        const bool horizontal=anchoredAxes.testFlag(Qt::Horizontal),vertical=anchoredAxes.testFlag(Qt::Vertical);
-        if((!horizontal || std::abs(projected->x()-pixel.x())<0.00001) &&
-           (!vertical || std::abs(projected->y()-pixel.y())<0.00001)) break;
-        const double dx=horizontal?data.x()-mapped->x():0,dy=vertical?data.y()-mapped->y():0;
-        const Range nextX{m_x.min+dx,m_x.max+dx},nextY{m_y.min+dy,m_y.max+dy};
-        if(!valid(nextX) || !valid(nextY)) break;
-        if(nextX.min==m_x.min && nextX.max==m_x.max && nextY.min==m_y.min && nextY.max==m_y.max) break;
-        m_x=nextX; m_y=nextY;
-    }
+    correctAnchor(-1,m_x,m_y,pixel,value,anchoredAxes);
     if(m_x.min==previousX.min && m_x.max==previousX.max && m_y.min==previousY.min && m_y.max==previousY.max) return true;
     refreshSelectionProjection();
     m_hover.reset(); update(); updateOverlay(); emit viewRangeChanged(); return true;
 }
+// 刻度字宽变化后以最终绘图区校正滚轮和拖动锚点。
+void LineChart::correctAnchor(int panel,Range& x,Range& y,QPointF pixel,QPointF value,Qt::Orientations axes) {
+    for (int pass=0;;++pass) {
+        updateTicks();
+        if (!axes || pass==8) return;
+        const auto mapped=panel<0?mapToChart(pixel):mapToPanel(panel,pixel);
+        const auto projected=panel<0?mapFromChart(value):mapFromPanel(panel,value);
+        if (!mapped || !projected) return;
+        const bool horizontal=axes.testFlag(Qt::Horizontal),vertical=axes.testFlag(Qt::Vertical);
+        if ((!horizontal || std::abs(projected->x()-pixel.x())<0.00001) &&
+            (!vertical || std::abs(projected->y()-pixel.y())<0.00001)) return;
+        const double dx=horizontal?value.x()-mapped->x():0,dy=vertical?value.y()-mapped->y():0;
+        const Range nextX{x.min+dx,x.max+dx},nextY{y.min+dy,y.max+dy};
+        if (!valid(nextX) || !valid(nextY)) return;
+        if (nextX.min==x.min && nextX.max==x.max && nextY.min==y.min && nextY.max==y.max) return;
+        x=nextX; y=nextY;
+    }
+}
+
 void LineChart::fitToData(Qt::Orientations axes) {
+    if (m_panels) { fitPanels(-1,axes); return; }
     double xmin=std::numeric_limits<double>::infinity(),xmax=-xmin,ymin=xmin,ymax=-xmin;
     for (const auto& s:m_series) if (isDrawable(s) && !s.y.isEmpty()) {
         xmin=std::min(xmin,xAt(s,0)); xmax=std::max(xmax,xAt(s,s.y.size()-1));
@@ -369,9 +445,13 @@ void LineChart::updateTicks() {
 }
 
 void LineChart::updateCoordinateLayout() {
-    if(!m_layout || m_layout->updating) return;
-    auto& layout=*m_layout;
-    const auto& current=config();
+    if (!m_layout || m_layout->updating) return;
+    if (m_panels) { layoutPanels(); return; }
+    layoutPlot(*m_layout,size(),config(),m_x,m_y);
+}
+
+void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRange,Range yRange) {
+    auto* legend=m_panels ? nullptr : m_legend;
     const auto sameStyle=[](const TextRenderer::TextStyle& a,const TextRenderer::TextStyle& b) {
         return a.fontFamily==b.fontFamily && a.fontSize==b.fontSize && a.bold==b.bold && a.italic==b.italic && a.color==b.color;
     };
@@ -380,20 +460,22 @@ void LineChart::updateCoordinateLayout() {
     };
     const auto& old=layout.config;
     const auto appFont=QGuiApplication::font();
-    if(layout.valid && layout.widgetSize==size() && layout.dpr==devicePixelRatioF() &&
+    if(layout.valid && layout.widgetSize==extent && layout.dpr==devicePixelRatioF() &&
        layout.dpiX==logicalDpiX() && layout.dpiY==logicalDpiY() && layout.appFont==appFont &&
-       layout.x.min==m_x.min && layout.x.max==m_x.max && layout.y.min==m_y.min && layout.y.max==m_y.max &&
+       layout.x.min==xRange.min && layout.x.max==xRange.max && layout.y.min==yRange.min && layout.y.max==yRange.max &&
        old.size==current.size && old.displayMode==current.displayMode &&
        old.margin.left==current.margin.left && old.margin.right==current.margin.right &&
        old.margin.top==current.margin.top && old.margin.bottom==current.margin.bottom &&
        old.axis.x.thickness==current.axis.x.thickness && old.axis.y.thickness==current.axis.y.thickness &&
        old.grid.xy.thickness==current.grid.xy.thickness && old.ticks.enabled==current.ticks.enabled &&
+       old.grid.xy.visible==current.grid.xy.visible && old.grid.xy.majorColor==current.grid.xy.majorColor &&
+       old.grid.xy.minorColor==current.grid.xy.minorColor &&
        old.ticks.x.visible==current.ticks.x.visible && old.ticks.y.visible==current.ticks.y.visible &&
        sameStyle(old.ticks.x.style,current.ticks.x.style) && sameStyle(old.ticks.y.style,current.ticks.y.style) &&
        old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y)) return;
     QScopedValueRollback<bool> guard(layout.updating,true);
     const auto cfg=current;
-    if(width()<=0 || height()<=0 || !std::isfinite(cfg.size) || cfg.size<=0) { layout.labels.clear(); layout.valid=false; return; }
+    if(extent.isEmpty() || !std::isfinite(cfg.size) || cfg.size<=0) { layout.labels.clear(); layout.valid=false; return; }
     const auto fontOf=[](const TextRenderer::TextStyle& style) {
         QFont font(style.fontFamily,style.fontSize); font.setBold(style.bold); font.setItalic(style.italic);
         return font;
@@ -401,13 +483,13 @@ void LineChart::updateCoordinateLayout() {
     const auto xFont=fontOf(cfg.ticks.x.style),yFont=fontOf(cfg.ticks.y.style);
     const auto xNameFont=fontOf(cfg.names.x.style),yNameFont=fontOf(cfg.names.y.style);
     const QFontMetrics xMetrics(xFont,this),yMetrics(yFont,this),xNameMetrics(xNameFont,this),yNameMetrics(yNameFont,this);
-    const double w=width(),h=height(),pad=std::min(8.0,std::min(w,h)/4);
+    const double w=extent.width(),h=extent.height(),pad=std::min(8.0,std::min(w,h)/4);
     const double stroke=std::max({cfg.axis.x.thickness,cfg.axis.y.thickness,cfg.grid.xy.thickness});
     const double gap=6+stroke/2,nameGap=6;
     const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
-    const int legendHeight=m_legend ? m_legend->fontMetrics().height()+10 : 0;
-    const int titleWidth=std::max(0,int(w-2*pad)-(m_legend ? 48 : 0));
+    const int legendHeight=legend ? legend->fontMetrics().height()+10 : 0;
+    const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
     bool showXName=cfg.names.enabled && cfg.names.x.visible && !xName.isEmpty();
@@ -438,25 +520,27 @@ void LineChart::updateCoordinateLayout() {
     };
     QVector<AxisTicks::Tick> xs,ys;
     const auto locate=[&](QRectF plot) {
-        xs=showX?prune(convert(detail::linearTicks(m_x.min,m_x.max,plot.width(),false,[&](const QString& text) {
+        xs=showX?prune(convert(detail::linearTicks(xRange.min,xRange.max,plot.width(),false,[&](const QString& text) {
             return xMetrics.boundingRect(text).width()+4.0;
-        }),m_x),plot.width(),xMetrics,false):QVector<AxisTicks::Tick>{};
-        ys=showY?prune(convert(detail::linearTicks(m_y.min,m_y.max,plot.height(),true,[&](const QString&) {
+        }),xRange),plot.width(),xMetrics,false):QVector<AxisTicks::Tick>{};
+        ys=showY?prune(convert(detail::linearTicks(yRange.min,yRange.max,plot.height(),true,[&](const QString&) {
             return yMetrics.height()+4.0;
-        }),m_y),plot.height(),yMetrics,true):QVector<AxisTicks::Tick>{};
+        }),yRange),plot.height(),yMetrics,true):QVector<AxisTicks::Tick>{};
     };
     const auto applyMargins=[&](QMarginsF margins) {
+        if (m_panels) return QRectF(QPointF(),extent).marginsRemoved(margins);
         const double px=std::max(1.0,w-margins.left()-margins.right()),py=std::max(1.0,h-margins.top()-margins.bottom());
         // 只在本组件内把逻辑像素换成现有相机的边距约定，保持其它图谱的相机行为。
         const float left=float(cfg.size*margins.right()/px),right=float(cfg.size*margins.left()/px);
         const float top=float(cfg.size*margins.bottom()/py),bottom=float(cfg.size*margins.top()/py);
         const auto& m=config().margin;
         if(m.left!=left || m.right!=right || m.top!=top || m.bottom!=bottom) Coordinate2D::setMargin(left,right,top,bottom);
+        return plotRect();
     };
     QMarginsF margins(pad,pad,pad,pad);
     double xWidth=0,xHeight=0,yWidth=0,yHeight=0,xRow=gap,xTitleRow=gap;
     for(int pass=0;pass<8;++pass) {
-        applyMargins(margins); const auto plot=plotRect(); locate(plot);
+        const auto plot=applyMargins(margins); locate(plot);
         for(const auto& tick:xs) { const auto box=xMetrics.boundingRect(tick.text); xWidth=std::max(xWidth,double(box.width())); xHeight=std::max(xHeight,double(box.height())); }
         for(const auto& tick:ys) { const auto box=yMetrics.boundingRect(tick.text); yWidth=std::max(yWidth,double(box.width())); yHeight=std::max(yHeight,double(box.height())); }
         xRow=gap;
@@ -468,7 +552,7 @@ void LineChart::updateCoordinateLayout() {
         const double yTitleGap=showY?std::max(gap,yHeight/2+nameGap):gap;
         QMarginsF needed(pad+std::max(showY?yWidth+gap:0.0,showX?xWidth/2:0.0),
             pad+std::max({showY?yHeight/2:0.0,showYName?yTitleGap+yNameHeight:0.0,
-                          m_legend?legendHeight+yTitleGap:0.0}),
+                          legend?legendHeight+yTitleGap:0.0}),
             pad+(showX?xWidth/2:0.0),
             pad+std::max({showY?yHeight/2:0.0,showX?xRow+xHeight:0.0,showXName?xTitleRow+xNameHeight:0.0}));
         if(h<=needed.top()+needed.bottom()+1) {
@@ -484,11 +568,11 @@ void LineChart::updateCoordinateLayout() {
         if(margins==needed) break;
         margins=needed;
     }
-    applyMargins(margins); const auto plot=plotRect(); locate(plot);
-    if (m_legend) {
+    const auto plot=applyMargins(margins); locate(plot);
+    if (legend) {
         const int left=qCeil(pad+(showYName ? yNameMetrics.boundingRect(yName).width()+nameGap : 0));
-        m_legend->setTextColor(cfg.ticks.x.style.color);
-        m_legend->setGeometry(left,qCeil(pad),std::max(0,int(w-pad)-left),
+        legend->setTextColor(cfg.ticks.x.style.color);
+        legend->setGeometry(left,qCeil(pad),std::max(0,int(w-pad)-left),
                               std::clamp(int(plot.top()-pad-gap),0,legendHeight));
     }
     layout.labels.clear(); QVector<QRectF> occupied;
@@ -496,7 +580,7 @@ void LineChart::updateCoordinateLayout() {
         if(text.isEmpty()) return false;
         const auto label=TextRenderer::alignedScreenLabel(text,font,color,anchor,alignment,this);
         const auto ink=QRectF(label.bounds).translated(label.baseline);
-        if(ink.isEmpty() || !QRectF(rect()).contains(ink) || ink.intersects(plot.adjusted(-stroke/2,-stroke/2,stroke/2,stroke/2))) return false;
+        if(ink.isEmpty() || !QRectF(QPointF(),extent).contains(ink) || ink.intersects(plot.adjusted(-stroke/2,-stroke/2,stroke/2,stroke/2))) return false;
         for(const auto& previous:occupied) if(previous.adjusted(-2,-2,2,2).intersects(ink)) return false;
         occupied.append(ink); layout.labels.append(label); return true;
     };
@@ -508,17 +592,32 @@ void LineChart::updateCoordinateLayout() {
     QVector<AxisTicks::Tick> visibleX,visibleY;
     for(const auto& tick:xs) if(add(tick.text,xFont,cfg.ticks.x.style.color,{plot.left()+tick.position*plot.width(),plot.bottom()+xRow},Qt::AlignHCenter|Qt::AlignTop)) visibleX.append(tick);
     for(const auto& tick:ys) if(add(tick.text,yFont,cfg.ticks.y.style.color,{plot.left()-gap,plot.bottom()-tick.position*plot.height()},Qt::AlignRight|Qt::AlignVCenter)) visibleY.append(tick);
-    setCustomTicks(visibleX,visibleY);
-    layout.config=config(); layout.widgetSize=size(); layout.dpr=devicePixelRatioF();
-    layout.dpiX=logicalDpiX(); layout.dpiY=logicalDpiY(); layout.appFont=appFont; layout.x=m_x; layout.y=m_y; layout.valid=true;
+    if (m_panels) {
+        layout.plot=plot;
+        layout.xs=std::move(visibleX); layout.ys=std::move(visibleY);
+        layout.gridDirty=true;
+        invalidateCoordinateText();
+    } else setCustomTicks(visibleX,visibleY);
+    layout.config=m_panels?current:config(); layout.widgetSize=extent; layout.dpr=devicePixelRatioF();
+    layout.dpiX=logicalDpiX(); layout.dpiY=logicalDpiY(); layout.appFont=appFont; layout.x=xRange; layout.y=yRange; layout.valid=true;
 }
 
 void LineChart::collectCoordinateText(QPainter&,QVector<TextRenderer::ScreenLabel>& labels) {
     updateCoordinateLayout();
-    if(m_layout) labels+=m_layout->labels;
+    if (m_panels) {
+        for (const auto& item:std::as_const(m_panels->items)) if (!item.cell.isEmpty())
+            for (auto label:item.labels) {
+                label.baseline+=item.cell.topLeft();
+                labels.append(label);
+            }
+    } else if(m_layout) labels+=m_layout->labels;
 }
 void LineChart::updateOverlay() { if (m_overlay) m_overlay->update(); }
-void LineChart::setHoverEnabled(bool enabled) { m_hoverEnabled=enabled; m_hover.reset(); updateOverlay(); }
+void LineChart::setHoverEnabled(bool enabled) {
+    m_hoverEnabled=enabled;
+    if (!enabled && m_panels) m_panels->time.reset();
+    m_hover.reset(); updateOverlay();
+}
 void LineChart::setCursorsEnabled(bool enabled) {
     m_cursorsEnabled=enabled; m_dragCursor=-1; updateOverlay(); emit cursorsChanged();
 }
@@ -536,14 +635,19 @@ std::optional<LineChart::Sample> LineChart::cursor(int which) const {
 void LineChart::clearCursors() { m_cursors[0]={}; m_cursors[1]={}; updateOverlay(); emit cursorsChanged(); }
 
 std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double radius) const {
-    const auto plot=plotRect();
+    const int panel=panelAt(pos);
+    const auto plot=m_panels?panelPlotRect(panel):plotRect();
     if (!plot.contains(pos) || !std::isfinite(radius) || radius<0) return {};
-    const auto value=mapToChart(pos); if (!value) return {};
-    const double dx=(m_x.max-m_x.min)*radius/plot.width();
+    const auto range=m_panels?panelRange(panel):chartDataRect();
+    const auto value=toData(pos,plot,range);
+    const double dx=range.width()*radius/plot.width();
     double distance=radius*radius;
     std::optional<Sample> result;
-    for (const auto& s:m_series) if (isDrawable(s) && !s.y.isEmpty()) {
-        const double low=value->x()-dx, high=value->x()+dx;
+    for (int j=0;j<m_series.size();++j) {
+        if (m_panels && panel!=j) continue;
+        const auto& s=m_series.at(j);
+        if (!isDrawable(s) || s.y.isEmpty()) continue;
+        const double low=value.x()-dx, high=value.x()+dx;
         qsizetype first=0,last=s.y.size();
         if (!s.x.isEmpty()) {
             first=std::lower_bound(s.x.cbegin(),s.x.cend(),low)-s.x.cbegin();
@@ -562,8 +666,7 @@ std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double rad
         }
         for (qsizetype i=first;i<last;++i) {
             const QPointF point{xAt(s,i),s.y[i]};
-            const QPointF pixel{plot.left()+(point.x()-m_x.min)/(m_x.max-m_x.min)*plot.width(),
-                                plot.bottom()-(point.y()-m_y.min)/(m_y.max-m_y.min)*plot.height()};
+            const QPointF pixel=toWidget(point,plot,range);
             if (!plot.contains(pixel)) continue;
             auto delta=pixel-pos; double d=QPointF::dotProduct(delta,delta);
             if (d<=distance) { distance=d; result=Sample{s.id,i,point.x(),point.y()}; }
@@ -584,7 +687,268 @@ Qt::Orientations LineChart::axesFor(Qt::KeyboardModifiers mods) const {
     if (mods.testFlag(Qt::ControlModifier)) return Qt::Vertical;
     return m_axes;
 }
+bool LineChart::setPanelGrid(int rows,int columns) {
+    if (rows<0 || columns<0 || (!rows)!=(!columns) || qint64(rows)*columns>INT_MAX) return false;
+    if (m_legend) setLegendEnabled(false);
+    m_panels.reset();
+    if (rows) {
+        m_panels=std::make_unique<Panels>();
+        m_panels->rows.fill(1,rows);
+        m_panels->columns.fill(1,columns);
+        m_panels->items.resize(rows*columns);
+    }
+    m_panning=false;
+    m_dragCursor=-1;
+    unsetCursor();
+    m_layout->valid=false;
+    m_initialFit=true;
+    invalidateCoordinateText();
+    clear();
+    updateTicks();
+    return true;
+}
+
+bool LineChart::setPanelWeights(QVector<double> rows,QVector<double> columns) {
+    const auto normalize=[](QVector<double>& weights) {
+        double total=0;
+        for (double value:std::as_const(weights)) {
+            if (!(value>0)) return false;
+            total+=value;
+        }
+        if (!std::isfinite(total)) return false;
+        for (double& value:weights) value/=total;
+        return true;
+    };
+    if (!m_panels || rows.size()!=m_panels->rows.size() || columns.size()!=m_panels->columns.size()
+        || !normalize(rows) || !normalize(columns)) return false;
+    m_panels->rows=std::move(rows);
+    m_panels->columns=std::move(columns);
+    layoutPanels();
+    update(); updateOverlay();
+    return true;
+}
+
+bool LineChart::maximizePanel(int index) {
+    if (!m_panels || (index!=-1 && !m_panels->contains(index))) return false;
+    m_panels->maximized=index;
+    m_panels->divider=0;
+    m_panels->drag=-1;
+    unsetCursor();
+    layoutPanels();
+    update(); updateOverlay();
+    return true;
+}
+
+void LineChart::layoutPanels() {
+    auto& panels=*m_panels;
+    const auto edges=[](const QVector<double>& weights,int length) {
+        QVector<int> result{0};
+        double sum=0;
+        for (double value:weights) sum+=value;
+        double pos=0;
+        for (double value:weights) result.append(qRound(length*(pos+=value)/sum));
+        return result;
+    };
+    const auto xs=edges(panels.columns,width()),ys=edges(panels.rows,height());
+    for (int i=0;i<panels.items.size();++i) {
+        auto& item=panels.items[i];
+        const int row=i/panels.columns.size(),col=i%panels.columns.size();
+        QRect cell(xs[col],ys[row],xs[col+1]-xs[col],ys[row+1]-ys[row]);
+        if (panels.maximized>=0) cell=panels.maximized==i ? rect() : QRect();
+        if (cell!=item.cell) invalidateCoordinateText();
+        item.cell=cell;
+        if (cell.isEmpty()) continue;
+        auto cfg=config();
+        cfg.names.y.text=QStringLiteral("CH%1").arg(i+1);
+        if (i<m_series.size()) {
+            const auto& s=m_series.at(i);
+            cfg.names.y.text=s.name.isEmpty()?s.id:s.name;
+            cfg.names.y.style.color=s.color;
+        }
+        layoutPlot(item,cell.size(),cfg,item.viewX,item.viewY);
+        const auto plot=panelPlotRect(i);
+        item.projection.setToIdentity();
+        item.projection.ortho(0,float(width()),float(height()),0,-1,1);
+        item.projection.translate(float(plot.left()),float(plot.bottom()));
+        item.projection.scale(float(plot.width()/cfg.size),float(-plot.height()/cfg.size),1);
+    }
+}
+
+void LineChart::paintCoordinateGeometry() {
+    if (!m_panels) { Coordinate2D::paintCoordinateGeometry(); return; }
+    if (!m_gpu) return;
+    auto& grids=m_gpu->grids;
+    grids.resize(m_panels->items.size());
+    for (int i=0;i<m_panels->items.size();++i) {
+        auto& item=m_panels->items[i];
+        if (!panelPlotRect(i).isValid()) continue;
+        auto& grid=grids[i];
+        if (!grid) {
+            grid=std::make_unique<Grid>();
+            grid->initialize();
+            item.gridDirty=true;
+        }
+        if (item.gridDirty) {
+            const auto& style=config().grid.xy;
+            Grid::Config cfg(config().size);
+            cfg.xz.visible=cfg.yz.visible=false;
+            cfg.xy={style.visible,style.thickness,style.spacing,style.majorColor,style.minorColor};
+            cfg.xy.sineWave.visible=false;
+            const auto positions=[&](const QVector<AxisTicks::Tick>& ticks) {
+                QVector<float> result;
+                for (const auto& tick:ticks) result.append(tick.position*cfg.size);
+                return result;
+            };
+            cfg.xy.positions1=positions(item.xs);
+            cfg.xy.positions2=positions(item.ys);
+            grid->setConfig(cfg);
+            item.gridDirty=false;
+        }
+        drawCoordinateGeometry(item.projection,QMatrix4x4(),*grid);
+    }
+}
+
+QRectF LineChart::panelPlotRect(int i) const {
+    if (!m_panels || !m_panels->contains(i)) return {};
+    const auto& item=m_panels->items.at(i);
+    if (item.cell.isEmpty() || !item.valid) return {};
+    return item.plot.translated(item.cell.topLeft()).intersected(item.cell);
+}
+
+QRectF LineChart::panelRange(int i) const {
+    if (!m_panels || !m_panels->contains(i)) return {};
+    const auto& item=m_panels->items.at(i);
+    return {QPointF(item.viewX.min,item.viewY.min),QPointF(item.viewX.max,item.viewY.max)};
+}
+
+int LineChart::panelAt(QPointF pos) const {
+    if (m_panels) for (int i=0;i<m_panels->items.size();++i)
+        if (panelPlotRect(i).contains(pos)) return i;
+    return -1;
+}
+
+std::optional<QPointF> LineChart::mapToPanel(int i,QPointF pos) const {
+    const auto plot=panelPlotRect(i);
+    if (!plot.isValid()) return {};
+    return toData(pos,plot,panelRange(i));
+}
+
+std::optional<QPointF> LineChart::mapFromPanel(int i,QPointF value) const {
+    const auto plot=panelPlotRect(i);
+    if (!plot.isValid()) return {};
+    return toWidget(value,plot,panelRange(i));
+}
+
+void LineChart::setTimeCursor(std::optional<double> x) {
+    if (!m_panels) return;
+    m_panels->time=x;
+    updateOverlay();
+}
+
+void LineChart::paintTimeCursor(QPainter& painter) {
+    if (!m_panels->time) return;
+    painter.setPen(QPen(Qt::lightGray,1,Qt::DashLine));
+    for (int i=0;i<m_panels->items.size();++i) {
+        const auto plot=panelPlotRect(i);
+        const auto p=mapFromPanel(i,{*m_panels->time,panelRange(i).top()});
+        if (p && p->x()>=plot.left() && p->x()<=plot.right())
+            painter.drawLine(QPointF(p->x(),plot.top()),QPointF(p->x(),plot.bottom()));
+    }
+}
+
+void LineChart::setLinkedAxes(Qt::Orientations axes) {
+    if (!m_panels) return;
+    m_panels->linked=axes;
+    if (!m_initialFit && axes) {
+        const auto& first=m_panels->items.first();
+        changePanel(0,first.viewX,first.viewY,axes);
+    }
+}
+
+void LineChart::fitPanels(int index,Qt::Orientations axes) {
+    auto& panels=*m_panels;
+    Range x{},y{};
+    bool first=true;
+    for (const auto& item:std::as_const(panels.items)) if (item.hasData) {
+        x=first?item.fitX:Range{std::min(x.min,item.fitX.min),std::max(x.max,item.fitX.max)};
+        y=first?item.fitY:Range{std::min(y.min,item.fitY.min),std::max(y.max,item.fitY.max)};
+        first=false;
+    }
+    if (first) return;
+    for (int i=0;i<panels.items.size();++i) {
+        auto& item=panels.items[i];
+        item.initialized|=axes&panels.linked;
+        if (axes.testFlag(Qt::Horizontal)) {
+            if (panels.linked.testFlag(Qt::Horizontal)) item.viewX=x;
+            else if ((index<0 || index==i) && item.hasData) item.viewX=item.fitX;
+        }
+        if (axes.testFlag(Qt::Vertical)) {
+            if (panels.linked.testFlag(Qt::Vertical)) item.viewY=y;
+            else if ((index<0 || index==i) && item.hasData) item.viewY=item.fitY;
+        }
+    }
+    m_initialFit=false;
+    layoutPanels();
+    update(); updateOverlay(); emit viewRangeChanged();
+}
+
+bool LineChart::setPanelRange(int i,Range x,Range y) {
+    return changePanel(i,x,y,Qt::Horizontal|Qt::Vertical);
+}
+
+bool LineChart::changePanel(int i,Range x,Range y,Qt::Orientations axes,
+                            std::optional<QPointF> pixel,QPointF value) {
+    if (!m_panels || !m_panels->contains(i) || !valid(x) || !valid(y)) return false;
+    m_initialFit=false;
+    auto& item=m_panels->items[i];
+    if (axes.testFlag(Qt::Horizontal)) item.viewX=x;
+    if (axes.testFlag(Qt::Vertical)) item.viewY=y;
+    item.initialized|=axes;
+    if (pixel) correctAnchor(i,item.viewX,item.viewY,*pixel,value,axes);
+    const auto linked=axes&m_panels->linked;
+    for (auto& other:m_panels->items) {
+        other.initialized|=linked;
+        if (linked.testFlag(Qt::Horizontal)) other.viewX=item.viewX;
+        if (linked.testFlag(Qt::Vertical)) other.viewY=item.viewY;
+    }
+    layoutPanels();
+    update(); updateOverlay(); emit viewRangeChanged();
+    return true;
+}
+
+Qt::Orientations LineChart::panelAxes(QPointF pos,Qt::KeyboardModifiers mods,int& index) const {
+    for (int i=0;i<m_panels->items.size();++i) {
+        if (!m_panels->items.at(i).cell.contains(pos.toPoint())) continue;
+        const auto plot=panelPlotRect(i);
+        if (!plot.isValid()) break;
+        index=i;
+        if (pos.y()>plot.bottom() && pos.x()>=plot.left() && pos.x()<=plot.right()) return Qt::Horizontal;
+        if (pos.x()<plot.left() && pos.y()>=plot.top() && pos.y()<=plot.bottom()) return Qt::Vertical;
+        if (plot.contains(pos)) return axesFor(mods);
+        break;
+    }
+    index=-1;
+    return {};
+}
+
 void LineChart::mousePressEvent(QMouseEvent* e) {
+    if (m_panels) {
+        int i;
+        if (e->button()==Qt::LeftButton) {
+            m_panels->divider=m_panels->dividerAt(e->position());
+            if (m_panels->divider) { e->accept(); return; }
+        }
+        const auto axes=panelAxes(e->position(),e->modifiers(),i);
+        if (!axes) return;
+        if (e->button()==Qt::RightButton) fitPanels(i,axes);
+        else if (e->button()==Qt::LeftButton) {
+            m_panels->drag=i;
+            m_pressData=*mapToPanel(i,e->position());
+            m_dragAxes=axes;
+            QWidget::setCursor(Qt::ClosedHandCursor);
+        }
+        e->accept(); return;
+    }
     if (!plotRect().contains(e->position())) { Coordinate2D::mousePressEvent(e); return; }
     setFocus(Qt::MouseFocusReason);
     m_hoverPosition=e->position(); m_hover.reset(); updateOverlay();
@@ -599,6 +963,27 @@ void LineChart::mousePressEvent(QMouseEvent* e) {
     Coordinate2D::mousePressEvent(e);
 }
 void LineChart::mouseMoveEvent(QMouseEvent* e) {
+    if (m_panels) {
+        if (m_panels->divider) {
+            m_panels->moveDivider(e->position());
+            layoutPanels();
+            update(); updateOverlay();
+            return;
+        }
+        const int i=m_panels->drag;
+        if (i>=0) {
+            const auto& item=m_panels->items.at(i);
+            changePanel(i,item.viewX,item.viewY,m_dragAxes,e->position(),m_pressData);
+        } else {
+            const int divider=m_panels->dividerAt(e->position());
+            if (divider) QWidget::setCursor(divider>0?Qt::SplitHCursor:Qt::SplitVCursor);
+            else unsetCursor();
+            if (!m_hoverEnabled) return;
+            const auto value=mapToPanel(panelAt(e->position()),e->position());
+            setTimeCursor(value?std::optional<double>(value->x()):std::nullopt);
+        }
+        return;
+    }
     m_hoverPosition=e->position();
     if (m_dragCursor>=0) { moveCursor(m_dragCursor,e->position()); e->accept(); return; }
     if (m_panning) {
@@ -609,25 +994,41 @@ void LineChart::mouseMoveEvent(QMouseEvent* e) {
     updateOverlay(); Coordinate2D::mouseMoveEvent(e);
 }
 void LineChart::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_panels) {
+        m_panels->drag=-1; m_panels->divider=0;
+        unsetCursor(); e->accept(); return;
+    }
     if (m_panning || m_dragCursor>=0) { m_panning=false; m_dragCursor=-1; unsetCursor(); e->accept(); return; }
     Coordinate2D::mouseReleaseEvent(e);
 }
 void LineChart::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (m_panels) {
+        int i=panelAt(e->position());
+        if (i>=0 && e->button()==Qt::LeftButton) maximizePanel(m_panels->maximized<0?i:-1);
+        return;
+    }
     if (e->button()==Qt::LeftButton && plotRect().contains(e->position())) { m_panning=false; fitToData(); e->accept(); return; }
     Coordinate2D::mouseDoubleClickEvent(e);
 }
 void LineChart::wheelEvent(QWheelEvent* e) {
-    if (!plotRect().contains(e->position())) { e->ignore(); return; }
-    const auto anchor=mapToChart(e->position()); if (!anchor) return;
-    const auto axes=axesFor(e->modifiers());
+    int i=-1;
+    const auto axes=m_panels?panelAxes(e->position(),e->modifiers(),i):axesFor(e->modifiers());
+    if (m_panels?i<0:!plotRect().contains(e->position())) { e->ignore(); return; }
+    const auto anchor=m_panels?mapToPanel(i,e->position()):mapToChart(e->position());
+    if (!anchor) return;
     const double steps=e->angleDelta().y()!=0 ? e->angleDelta().y()/120.0 : e->pixelDelta().y()/40.0;
     const double factor=std::pow(1.2,-std::clamp(steps,-20.0,20.0));
     auto scale=[&](Range r,double a) { return Range{a+(r.min-a)*factor,a+(r.max-a)*factor}; };
+    if (m_panels) {
+        const auto& item=m_panels->items.at(i);
+        changePanel(i,scale(item.viewX,anchor->x()),scale(item.viewY,anchor->y()),axes,e->position(),*anchor);
+        e->accept(); return;
+    }
     setViewRangeAt(axes.testFlag(Qt::Horizontal)?scale(m_x,anchor->x()):m_x,
                    axes.testFlag(Qt::Vertical)?scale(m_y,anchor->y()):m_y,e->position(),*anchor,axes);
     e->accept();
 }
-void LineChart::leaveEvent(QEvent* e) { m_hoverPosition.reset(); m_hover.reset(); updateOverlay(); Coordinate2D::leaveEvent(e); }
+void LineChart::leaveEvent(QEvent* e) { if (m_panels && m_hoverEnabled) setTimeCursor({}); m_hoverPosition.reset(); m_hover.reset(); updateOverlay(); Coordinate2D::leaveEvent(e); }
 void LineChart::keyPressEvent(QKeyEvent* e) {
     if (e->key()==Qt::Key_Home) { fitToData(); e->accept(); return; }
     if (e->key()==Qt::Key_Escape) { m_panning=false; m_dragCursor=-1; unsetCursor(); clearCursors(); e->accept(); return; }
@@ -701,39 +1102,51 @@ void LineChart::paintGLObjects() {
         m_dirty=false; ++m_uploads;
     }
     g.buffer.release();
-    const auto plot=plotRect().intersected(QRectF(rect()));
-    const double dpr=devicePixelRatioF();
-    // Scissor uses physical pixels; mapping and Qt overlays use logical pixels.
-    const int left=int(std::ceil(plot.left()*dpr)), right=int(std::floor(plot.right()*dpr));
-    const int bottom=int(std::ceil((height()-plot.bottom())*dpr)), top=int(std::floor((height()-plot.top())*dpr));
-    glEnable(GL_SCISSOR_TEST); glScissor(left,bottom,std::max(0,right-left),std::max(0,top-bottom));
     glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     g.program.bind();
-    g.program.setUniformValue("viewProjection",camera().getProjectionMatrix()*camera().getViewMatrix());
-    const double size=config().size;
-    g.program.setUniformValue("scale",QVector2D(float(size*(m_dataX.max-m_dataX.min)/(m_x.max-m_x.min)),
-                                                float(size*(m_dataY.max-m_dataY.min)/(m_y.max-m_y.min))));
-    const double viewX=(m_x.min-m_dataX.min)/(m_dataX.max-m_dataX.min);
-    const double viewY=(m_y.min-m_dataY.min)/(m_dataY.max-m_dataY.min);
-    const float highX=float(viewX),highY=float(viewY);
-    g.program.setUniformValue("viewHigh",QVector2D(highX,highY));
-    g.program.setUniformValue("viewLow",QVector2D(float(viewX-double(highX)),float(viewY-double(highY))));
-    g.program.setUniformValue("pointSize",float(3*dpr));
-    const float lineWidth=std::clamp(float(dpr),g.lineWidthRange[0],g.lineWidthRange[1]);
-    glLineWidth(lineWidth);
-    // 把线宽、单点大小与像素取整纳入边缘余量，保留中心在范围外但仍覆盖绘图区的笔画。
-    const double padding=plot.width()>0 ? (m_x.max-m_x.min)/plot.width()*
-        (std::max(3*dpr,double(lineWidth))*0.5+1)/dpr : 0;
-    for (qsizetype i=0;i<m_series.size();++i) if (isDrawable(m_series[i]) && g.spans[i].second) {
-        const auto& s=m_series[i];
-        const auto visible=visibleSpan(s.y.size(),m_x.min-padding,m_x.max+padding,
-                                      [&](qsizetype index) { return xAt(s,index); });
-        if(!visible.second) continue;
-        const auto& c=m_series[i].color;
-        g.program.setUniformValue("color",QVector4D(c.redF(),c.greenF(),c.blueF(),c.alphaF()));
-        glDrawArrays(g.spans[i].second==1?GL_POINTS:GL_LINE_STRIP,g.spans[i].first+visible.first,visible.second);
+    const double dpr=devicePixelRatioF();
+    const auto draw=[&](QRectF plot,const QMatrix4x4& projection,Range x,Range y,int first,int end) {
+        if (!plot.isValid()) return;
+        // Scissor uses physical pixels; mapping and Qt overlays use logical pixels.
+        const int left=int(std::ceil(plot.left()*dpr)), right=int(std::floor(plot.right()*dpr));
+        const int bottom=int(std::ceil((height()-plot.bottom())*dpr)), top=int(std::floor((height()-plot.top())*dpr));
+        glEnable(GL_SCISSOR_TEST); glScissor(left,bottom,std::max(0,right-left),std::max(0,top-bottom));
+        g.program.setUniformValue("viewProjection",projection);
+        const double size=config().size;
+        g.program.setUniformValue("scale",QVector2D(float(size*(m_dataX.max-m_dataX.min)/(x.max-x.min)),
+                                                    float(size*(m_dataY.max-m_dataY.min)/(y.max-y.min))));
+        const double viewX=(x.min-m_dataX.min)/(m_dataX.max-m_dataX.min);
+        const double viewY=(y.min-m_dataY.min)/(m_dataY.max-m_dataY.min);
+        const float highX=float(viewX),highY=float(viewY);
+        g.program.setUniformValue("viewHigh",QVector2D(highX,highY));
+        g.program.setUniformValue("viewLow",QVector2D(float(viewX-double(highX)),float(viewY-double(highY))));
+        g.program.setUniformValue("pointSize",float(3*dpr));
+        const float lineWidth=std::clamp(float(dpr),g.lineWidthRange[0],g.lineWidthRange[1]);
+        glLineWidth(lineWidth);
+        // 把线宽、单点大小与像素取整纳入边缘余量，保留中心在范围外但仍覆盖绘图区的笔画。
+        const double padding=plot.width()>0 ? (x.max-x.min)/plot.width()*
+            (std::max(3*dpr,double(lineWidth))*0.5+1)/dpr : 0;
+        for (int i=first;i<end;++i) if (isDrawable(m_series[i]) && g.spans[i].second) {
+            const auto& s=m_series[i];
+            const auto visible=visibleSpan(s.y.size(),x.min-padding,x.max+padding,
+                                          [&](qsizetype index) { return xAt(s,index); });
+            if(!visible.second) continue;
+            const auto& c=m_series[i].color;
+            g.program.setUniformValue("color",QVector4D(c.redF(),c.greenF(),c.blueF(),c.alphaF()));
+            glDrawArrays(g.spans[i].second==1?GL_POINTS:GL_LINE_STRIP,g.spans[i].first+visible.first,visible.second);
+        }
+    };
+    if (m_panels) {
+        for (int i=0;i<m_series.size();++i) {
+            const auto& item=m_panels->items.at(i);
+            if (item.hasData) draw(panelPlotRect(i),item.projection,item.viewX,item.viewY,i,i+1);
+        }
+    } else {
+        draw(plotRect().intersected(QRectF(rect())),camera().getProjectionMatrix()*camera().getViewMatrix(),
+             m_x,m_y,0,int(m_series.size()));
     }
-    g.program.release(); g.vao.release();
+    g.program.release();
+    g.vao.release();
     glLineWidth(1); glDisable(GL_SCISSOR_TEST); glDepthMask(GL_TRUE);
 }
 } // namespace ProGraphics

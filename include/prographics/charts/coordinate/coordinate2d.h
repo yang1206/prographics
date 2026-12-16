@@ -475,6 +475,11 @@ namespace ProGraphics {
      * @brief 绘制OpenGL对象
      */
     void paintGLObjects() override;
+    virtual void paintCoordinateGeometry();
+    void drawCoordinateGeometry(const QMatrix4x4& projection, const QMatrix4x4& view, Grid& grid);
+    void invalidateCoordinateText();
+    static QPointF toData(const QPointF&, const QRectF&, const QRectF&);
+    static QPointF toWidget(const QPointF&, const QRectF&, const QRectF&);
 
   private:
     /**

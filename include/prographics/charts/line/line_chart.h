@@ -63,6 +63,20 @@ public:
     /// 用于诊断数据上传与视图交互；上下文重建也计为一次上传。
     quint64 dataUploadCount() const { return m_uploads; }
 
+    /// 开启行优先子图模式。每个位置对应 setSeries 的一条序列，空 y 清空该区。
+    /// 空布局恢复普通模式。切换布局清空数据。
+    bool setPanelGrid(int rows, int columns);
+    bool setPanelWeights(QVector<double> rows, QVector<double> columns);
+    void setLinkedAxes(Qt::Orientations axes);
+    bool setPanelRange(int index, Range x, Range y);
+    QRectF panelRange(int index) const;
+    QRectF panelPlotRect(int index) const;
+    int panelAt(QPointF position) const;
+    std::optional<QPointF> mapToPanel(int index, QPointF position) const;
+    std::optional<QPointF> mapFromPanel(int index, QPointF data) const;
+    bool maximizePanel(int index); // -1 还原
+    void setTimeCursor(std::optional<double> x);
+
 signals:
     void viewRangeChanged();
     void cursorsChanged();
@@ -84,8 +98,19 @@ protected:
 
 private:
     friend class LineChartOverlay;
+    struct Panels;
+    std::unique_ptr<Panels> m_panels;
+    void layoutPanels();
+    void correctAnchor(int panel, Range& x, Range& y, QPointF pixel, QPointF value, Qt::Orientations axes);
+    void paintCoordinateGeometry() override;
+    void fitPanels(int index, Qt::Orientations axes);
+    bool changePanel(int index, Range x, Range y, Qt::Orientations axes,
+                     std::optional<QPointF> pixel = {}, QPointF data = {});
+    Qt::Orientations panelAxes(QPointF pos, Qt::KeyboardModifiers mods, int& index) const;
     struct Gpu;
     struct Layout;
+    void layoutPlot(Layout& layout, QSize extent, Config cfg, Range x, Range y);
+    void paintTimeCursor(QPainter& painter);
     struct Cursor { QString id; qsizetype index = -1; };
     static bool valid(Range range);
     static double xAt(const Series& series, qsizetype index);
