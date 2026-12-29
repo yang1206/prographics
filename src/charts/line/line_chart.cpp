@@ -7,6 +7,7 @@
 #include <QOpenGLContext>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegion>
 #include <QResizeEvent>
 #include <QSet>
 #include <QScopedValueRollback>
@@ -291,6 +292,23 @@ struct LineChart::Panels {
         weights[i]=sum-weights[i-1];
     }
     std::optional<double> time;
+    QRegion paintedTime;
+    QRegion timeLines(const LineChart& chart, QPainter* painter=nullptr) const {
+        if (!time) return {};
+        QRegion area;
+        const double pad=1+1/chart.devicePixelRatioF();
+        for (int i=0;i<items.size();++i) {
+            const auto plot=chart.panelPlotRect(i);
+            const auto p=chart.mapFromPanel(i,{*time,chart.panelRange(i).top()});
+            if (p && p->x()>=plot.left() && p->x()<=plot.right()) {
+                const QPointF top(p->x(),plot.top()),bottom(p->x(),plot.bottom());
+                if (painter) painter->drawLine(top,bottom);
+                area+=QRectF(top,bottom).adjusted(-pad,-pad,pad,pad).toAlignedRect();
+            }
+        }
+        return area;
+    }
+
     bool contains(int i) const { return i>=0 && i<items.size(); }
 };
 
@@ -880,18 +898,14 @@ std::optional<QPointF> LineChart::mapFromPanel(int i,QPointF value) const {
 void LineChart::setTimeCursor(std::optional<double> x) {
     if (!m_panels) return;
     m_panels->time=x;
-    updateOverlay();
+    // 旧位置取上次绘制的区域，避免量程变化后用新映射重算旧虚线。
+    const auto dirty=m_panels->paintedTime.united(m_panels->timeLines(*this));
+    if (!dirty.isEmpty()) m_overlay->update(dirty);
 }
 
 void LineChart::paintTimeCursor(QPainter& painter) {
-    if (!m_panels->time) return;
     painter.setPen(QPen(Qt::lightGray,1,Qt::DashLine));
-    for (int i=0;i<m_panels->items.size();++i) {
-        const auto plot=panelPlotRect(i);
-        const auto p=mapFromPanel(i,{*m_panels->time,panelRange(i).top()});
-        if (p && p->x()>=plot.left() && p->x()<=plot.right())
-            painter.drawLine(QPointF(p->x(),plot.top()),QPointF(p->x(),plot.bottom()));
-    }
+    m_panels->paintedTime=m_panels->timeLines(*this,&painter);
 }
 
 void LineChart::setLinkedAxes(Qt::Orientations axes) {
