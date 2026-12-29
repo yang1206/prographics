@@ -3,6 +3,7 @@
 //
 
 #include "prographics/charts/coordinate/coordinate2d.h"
+#include "axis_name_reuse_p.h"
 #include "core/renderer/coordinate_text_layer_p.h"
 
 namespace ProGraphics {
@@ -590,7 +591,6 @@ namespace ProGraphics {
   void Coordinate2D::updateNameSystem() {
     updateCoordinateLayout();
     if (!m_nameSystem) return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisName::Config nameConfig;
     nameConfig.size = m_config.size;
@@ -608,6 +608,7 @@ namespace ProGraphics {
       nameConfig.z.visible = false;
     }
 
+    if (m_textLayer && !sameAxisNameLayout(m_nameSystem->config(), nameConfig)) m_textLayer->invalidate();
     m_nameSystem->setConfig(nameConfig);
   }
 

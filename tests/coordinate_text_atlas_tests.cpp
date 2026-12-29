@@ -1,3 +1,4 @@
+#include "charts/coordinate/axis_name_reuse_p.h"
 #include "core/renderer/coordinate_text_atlas_p.h"
 #include "prographics/core/renderer/text_renderer.h"
 #include <QApplication>
@@ -16,6 +17,18 @@ QImage canvas(QSize pixels,double dpr,int dpi) {
     image.fill(Qt::transparent); return image;
 }
 int main(int argc,char** argv) {
+    const AxisName::Config names;
+    CHECK(sameAxisNameLayout(names,names));
+    auto other=names;
+    other.x.gap+=0.01f;
+    CHECK(!sameAxisNameLayout(names,other));
+    other=names; other.y.unit="dBm";
+    CHECK(!sameAxisNameLayout(names,other));
+    other=names; other.z.style.italic=true;
+    CHECK(!sameAxisNameLayout(names,other));
+    other=names; other.z.visible=false;
+    CHECK(!sameAxisNameLayout(names,other));
+
     QApplication app(argc,argv);
     for(double dpr:{1.0,1.5,2.0}) for(int dpi:{96,120}) {
         const QSize logical(640,360),physical=logical*dpr;
