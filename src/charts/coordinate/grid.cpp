@@ -139,21 +139,30 @@ namespace ProGraphics {
     }
 
     if (planeConfig.positions1 || planeConfig.positions2) {
+      // 同一平面的显式网格使用相同颜色和线宽。保留各端点原顺序，合并为一组独立线段。
+      std::vector<QVector3D> points;
       const auto append=[&](const QVector<float>& positions,const QVector3D& direction,const QVector3D& along) {
         for (float pos:positions) {
           if (!std::isfinite(pos) || pos<0 || pos>m_config.size) continue;
-          auto& line=nextGridLine(lines,used);
-          line.setPoints(direction*pos,direction*pos+along*m_config.size);
-          line.setColor(planeConfig.majorColor);
-          Primitive2DStyle style; style.lineWidth=planeConfig.thickness;
-          line.setStyle(style);
+          points.push_back(direction*pos);
+          points.push_back(direction*pos+along*m_config.size);
         }
       };
       if (planeConfig.positions1) append(*planeConfig.positions1,dir1,dir2);
       if (planeConfig.positions2) append(*planeConfig.positions2,dir2,dir1);
+      if (!points.empty()) {
+        auto& line=nextGridLine(lines,used);
+        line.setLines(points);
+        line.setColor(planeConfig.majorColor);
+        Primitive2DStyle style; style.lineWidth=planeConfig.thickness;
+        line.setStyle(style);
+      }
       finishGridLines(lines,used);
       return;
     }
+
+    // setPoints 不会清除批量端点；切回普通网格前恢复首条线的单线模式。
+    if (!lines.empty()) lines.front()->setLines({});
 
     // 只生成第一象限的网格
     float spacing = planeConfig.spacing;
@@ -281,24 +290,19 @@ namespace ProGraphics {
       return;
     m_batchRenderer->begin();
 
-    // 添加所有可见的网格线到批处理中
-    for (const auto &line: m_xyGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
+    const auto appendGrid = [&](const auto& lines, const PlaneConfig& plane) {
+      if (plane.positions1 || plane.positions2) {
+        // 单线入口固定提交两个顶点，批量端点使用基类读取 generateVertices 产生的实际数量。
+        if (!lines.empty() && lines.front()->isVisible())
+          lines.front()->Primitive2D::addToRenderBatch(*m_batchRenderer);
+        return;
       }
-    }
-
-    for (const auto &line: m_xzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-
-    for (const auto &line: m_yzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
+      for (const auto& line : lines)
+        if (line->isVisible()) line->addToRenderBatch(*m_batchRenderer);
+    };
+    appendGrid(m_xyGridLines, m_config.xy);
+    appendGrid(m_xzGridLines, m_config.xz);
+    appendGrid(m_yzGridLines, m_config.yz);
 
     // 后渲染正弦波
     for (const auto &line: m_xySineWaveLines) {
