@@ -64,6 +64,53 @@ void checkFraming(LayoutProbe& chart) {
     }
 }
 
+// Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
+void checkStaticEventReuse() {
+    LayoutProbe chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    chart.setRenderProfilingEnabled(true);
+
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.push_back({270.0, -17.5, 0.5, 123});
+    const auto checkFirst = [&] {
+        const auto hit = chart.pickStaticEvent(chart.project({4.5f, 2.25f, 3.0f}), 0.5);
+        CHECK(hit && hit->index == 0 && hit->event.sourceEventId == 123);
+    };
+    const auto first = ProGraphics::PRPSEventSnapshot::prepare(data);
+    CHECK(first && chart.setStaticEvents(first));
+    CHECK(chart.setStaticEvents(first)); // First upload still pending.
+    const auto image = chart.grabFramebuffer();
+    CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    checkFirst();
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image);
+    CHECK(chart.renderDiagnostics().staticSubmissions == 3);
+    CHECK(chart.renderDiagnostics().staticUploads == 1);
+    checkFirst();
+
+    data.events.front() = {90.0, -35.0, 0.5, 456};
+    const auto second = ProGraphics::PRPSEventSnapshot::prepare(data);
+    CHECK(second && chart.setStaticEvents(second));
+    CHECK(chart.grabFramebuffer() != image && chart.renderDiagnostics().staticUploads == 2);
+    const auto hit = chart.pickStaticEvent(chart.project({1.5f, 1.5f, 3.0f}), 0.5);
+    CHECK(hit && hit->event.sourceEventId == 456);
+    chart.clearStaticEvents();
+    CHECK(chart.grabFramebuffer() != image && !chart.staticEvents());
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 3);
+    chart.useRealtimeData();
+    CHECK(chart.grabFramebuffer() != image && !chart.staticEvents());
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
+    checkFirst();
+}
+
 void checkPicking(const LayoutProbe& chart) {
     // Midpoint of the event at 75% phase, 75% height and 25% sequence.
     const auto hit = chart.pickStaticEvent(chart.project({4.5f, 2.25f, 1.5f}), 0.5);
@@ -125,4 +172,5 @@ int main(int argc, char** argv) {
     chart.setAdaptiveLayoutEnabled(true);
     chart.setAdaptiveLayoutEnabled(false);
     CHECK(chart.chartMatrices().view == manualView);
+    if (app.arguments().contains("--gl")) checkStaticEventReuse();
 }
