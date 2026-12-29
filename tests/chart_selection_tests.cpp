@@ -75,6 +75,42 @@ void checkRectangle(const Coordinate2D& chart, double x1, double y1, double x2, 
     near(rectangle.bottom(), y2);
 }
 
+void checkGridUpdates() {
+    Coordinate2D chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    auto options = chart.renderOptions();
+    options.text = false;
+    chart.setRenderOptions(options);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    const auto regular = chart.grabFramebuffer();
+    CHECK(!regular.isNull());
+    chart.setConfig(chart.config());
+    CHECK(chart.grabFramebuffer() == regular);
+    chart.setGridVisible(false);
+    CHECK(chart.grabFramebuffer() != regular);
+    chart.setGridVisible(true);
+    CHECK(chart.grabFramebuffer() == regular);
+    const auto initial = chart.config().grid.xy.sineWave;
+    auto changed = initial;
+    changed.color.setW(std::nextafter(initial.color.w(), 0.0f));
+    CHECK(changed != initial);
+    changed.visible = !initial.visible;
+    chart.setGridSineWaveConfig(changed);
+    CHECK(chart.grabFramebuffer() != regular);
+    chart.setCustomTicks({{0.25f, "x"}}, {{0.4f, "y"}});
+    const auto image = chart.grabFramebuffer();
+    chart.setCustomTicks({{0.75f, "x"}}, {{0.4f, "y"}});
+    CHECK(chart.grabFramebuffer() != image);
+    chart.setCustomTicks({{0.25f, "x"}}, {{0.4f, "y"}});
+    CHECK(chart.grabFramebuffer() == image);
+    chart.setGridColors(Qt::red, Qt::cyan);
+    CHECK(chart.grabFramebuffer() != image);
+}
+
 void rectangleSelectionAndEvents() {
     TrackingChart chart;
     configurePlot(chart);
@@ -261,4 +297,5 @@ int main(int argc, char* argv[]) {
     rectangleSelectionAndEvents();
     polygonSelectionAndDegeneracy();
     staticPrpdUsesSnapshotDataCoordinates();
+    if (app.arguments().contains("--gl")) checkGridUpdates();
 }

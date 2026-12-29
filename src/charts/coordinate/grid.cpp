@@ -108,6 +108,10 @@ namespace ProGraphics {
   }
 
   void Grid::setConfig(const Config &config) {
+    // 自定义位置可能仍与调用方共享可写存储，不能据此断定已上传的顶点未变。
+    const auto regular = [](const PlaneConfig& plane) { return !plane.positions1 && !plane.positions2; };
+    if (m_initialized && !m_batchDirty && regular(config.xy) && regular(config.xz) &&
+        regular(config.yz) && m_config == config) return;
     m_config = config;
     // Primitive2D 构造时会初始化 GL 函数；配置可在鼠标事件中更新，几何在当前 GL 绘制中再重建。
     m_batchDirty = true;
