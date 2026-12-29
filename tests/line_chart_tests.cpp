@@ -5,6 +5,7 @@
 #include <QToolButton>
 #include <QMouseEvent>
 #include <QImage>
+#include <QLayout>
 #include <QWheelEvent>
 #include <cmath>
 #include <cstdlib>
@@ -48,7 +49,21 @@ void testLegendButtons() {
     button->click();
     CHECK(!button->isChecked() && action->toolTip()!=tip);
     CHECK(shown!=action->icon().pixmap(bar->iconSize()).toImage());
-    CHECK(button->sizeHint().height()<=bar->height());
+    const auto checkLegendFits=[&] {
+        bar->layout()->activate();
+        CHECK(bar->height()>=bar->sizeHint().height());
+        CHECK(bar->geometry().bottom()<chart.plotRect().top());
+        for (auto* item:bar->actions()) {
+            auto* widget=bar->widgetForAction(item);
+            CHECK(widget && !widget->isHidden() && bar->rect().contains(widget->geometry()));
+        }
+    };
+    CHECK(!bar->grab().isNull());
+    checkLegendFits();
+    // 模拟宿主样式要求的按钮高度大于默认图例高度。
+    button->setMinimumHeight(bar->height()+8);
+    CHECK(chart.setXRange({0,2}));
+    checkLegendFits();
     CHECK(chart.setSeries(batch) && !button->isChecked());
     CHECK(chart.setSeriesVisible("CH3",false) && !button->isEnabled());
     CHECK(chart.setSeriesVisible("CH3",true) && !button->isChecked());

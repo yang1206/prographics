@@ -111,7 +111,7 @@ public:
     explicit LineLegend(QWidget* parent) : QToolBar(parent) {
         setMovable(false);
         setFloatable(false);
-        setIconSize({24, 16});
+        setIconSize({21, 14});
         setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         setAttribute(Qt::WA_NoMousePropagation);
         setContentsMargins(0,0,0,0);
@@ -172,9 +172,9 @@ public:
         textColor = color;
         const bool dark=color.lightness()>128;
         setStyleSheet(QStringLiteral(
-            "QToolBar { border: 0; padding: 0; spacing: 5px; background: transparent; }"
+            "QToolBar { border: 0; margin: 0; padding: 0; spacing: 4px; background: transparent; }"
             "QToolButton { color: %1; background: %2; border: 1px solid %3;"
-            " border-radius: 6px; padding: 3px; }"
+            " border-radius: 5px; margin: 0; min-height: 0; padding: 1px 2px; }"
             "QToolButton:!checked { color: %4; background: transparent; border: 1px dashed %5; }"
             "QToolButton:hover, QToolButton:focus { background: %6; border: 1px solid %7; }"
             "QToolButton:pressed { background: %3; }"
@@ -202,6 +202,7 @@ private:
         swatch.setDevicePixelRatio(2);
         swatch.fill(Qt::transparent);
         QPainter painter(&swatch);
+        painter.scale(iconSize().width()/24.0,iconSize().height()/16.0);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
         painter.setBrush(entry.color);
@@ -244,6 +245,7 @@ struct LineChart::Gpu {
 struct LineChart::Layout {
     Coordinate2D::Config config;
     QSize widgetSize;
+    int legendHeight=0;
     Range x,y;
     qreal dpr=0;
     int dpiX=0,dpiY=0;
@@ -486,6 +488,9 @@ void LineChart::updateCoordinateLayout() {
 
 void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRange,Range yRange) {
     auto* legend=m_panels ? nullptr : m_legend;
+    // 工具栏样式和按钮的实际尺寸会随宿主及 DPI 变化，不能只按字体估算高度。
+    if (legend) legend->setTextColor(current.ticks.x.style.color);
+    const int legendHeight=legend ? legend->sizeHint().height() : 0;
     const auto sameStyle=[](const TextRenderer::TextStyle& a,const TextRenderer::TextStyle& b) {
         return a.fontFamily==b.fontFamily && a.fontSize==b.fontSize && a.bold==b.bold && a.italic==b.italic && a.color==b.color;
     };
@@ -494,7 +499,7 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     };
     const auto& old=layout.config;
     const auto appFont=QGuiApplication::font();
-    if(layout.valid && layout.widgetSize==extent && layout.dpr==devicePixelRatioF() &&
+    if(layout.valid && layout.legendHeight==legendHeight && layout.widgetSize==extent && layout.dpr==devicePixelRatioF() &&
        layout.dpiX==logicalDpiX() && layout.dpiY==logicalDpiY() && layout.appFont==appFont &&
        layout.x.min==xRange.min && layout.x.max==xRange.max && layout.y.min==yRange.min && layout.y.max==yRange.max &&
        old.size==current.size && old.displayMode==current.displayMode &&
@@ -522,7 +527,7 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const double gap=6+stroke/2,nameGap=6;
     const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
-    const int legendHeight=legend ? std::max(legend->fontMetrics().height(),legend->iconSize().height())+12 : 0;
+    layout.legendHeight=legendHeight;
     const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
@@ -605,9 +610,8 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const auto plot=applyMargins(margins); locate(plot);
     if (legend) {
         const int left=qCeil(pad+(showYName ? yNameMetrics.boundingRect(yName).width()+nameGap : 0));
-        legend->setTextColor(cfg.ticks.x.style.color);
         legend->setGeometry(left,qCeil(pad),std::max(0,int(w-pad)-left),
-                              std::clamp(int(plot.top()-pad-gap),0,legendHeight));
+                              std::clamp(qFloor(plot.top())-qCeil(pad),0,legendHeight));
     }
     layout.labels.clear(); QVector<QRectF> occupied;
     const auto add=[&](const QString& text,const QFont& font,const QColor& color,QPointF anchor,Qt::Alignment alignment) {
