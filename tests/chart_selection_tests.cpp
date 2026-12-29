@@ -254,10 +254,50 @@ void staticPrpdUsesSnapshotDataCoordinates() {
     near(realtime->x(), 180);
     near(realtime->y(), -52.5);
 }
+// Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
+void staticPrpdReusesUploadedInstances() {
+    PRPDChart chart;
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    chart.setRenderProfilingEnabled(true);
+
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = data.amplitudeBins = 2;
+    data.phaseEdges = {0, 180, 360};
+    data.amplitudeEdges = {-70, -35, 0};
+    data.counts = {0, 2, 3, 4};
+    const auto first = ProGraphics::PRPDHistogramSnapshot::prepare(data);
+    CHECK(first && chart.setStaticHistogram(first));
+    CHECK(chart.setStaticHistogram(first)); // First upload still pending.
+    const auto image = chart.grabFramebuffer();
+    CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    CHECK(chart.setStaticHistogram(first));
+    CHECK(chart.grabFramebuffer() == image);
+    CHECK(chart.renderDiagnostics().staticSubmissions == 3);
+    CHECK(chart.renderDiagnostics().staticUploads == 1);
+
+    data.counts = {1, 0, 0, 0};
+    const auto second = ProGraphics::PRPDHistogramSnapshot::prepare(data);
+    CHECK(second && chart.setStaticHistogram(second));
+    CHECK(chart.grabFramebuffer() != image && chart.renderDiagnostics().staticUploads == 2);
+    chart.clearStaticHistogram();
+    CHECK(chart.grabFramebuffer() != image);
+    CHECK(chart.setStaticHistogram(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 3);
+    chart.useRealtimeData();
+    CHECK(chart.grabFramebuffer() != image);
+    CHECK(chart.setStaticHistogram(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
+}
 } // namespace
 
 int main(int argc, char* argv[]) {
+    QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc, argv);
+    if (app.arguments().contains("--gl")) staticPrpdReusesUploadedInstances();
     rectangleSelectionAndEvents();
     polygonSelectionAndDegeneracy();
     staticPrpdUsesSnapshotDataCoordinates();

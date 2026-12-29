@@ -831,7 +831,8 @@ bool PRPDChart::setStaticHistogram(PRPDHistogramSnapshot::Ptr snapshot) {
     OfflineView::configureAxis(axes.ticks.x, axes.names.x, m_staticPhaseAxis);
     OfflineView::configureAxis(axes.ticks.y, axes.names.y, m_staticAmplitudeAxis);
     setConfig(axes);
-    m_staticUploadDirty = true;
+    // 同一不可变快照可复用已上传的实例。保留上下文重建或尚未绘制的上传请求，失败后允许重试。
+    m_staticUploadDirty = m_staticUploadDirty || sourceChanged || m_staticUploadFailed;
     m_staticUploadFailed = false;
     m_staticEmptyLabel->setText(QStringLiteral("暂无分布数据"));
     m_staticLegend->setColorScale(m_staticHistogram->colorScale());
