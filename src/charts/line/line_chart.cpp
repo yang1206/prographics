@@ -657,12 +657,23 @@ void LineChart::setHoverEnabled(bool enabled) {
     m_hover.reset(); updateOverlay();
 }
 void LineChart::setCursorsEnabled(bool enabled) {
-    m_cursorsEnabled=enabled; m_dragCursor=-1; updateOverlay(); emit cursorsChanged();
+    const bool changed=m_cursorsEnabled!=enabled;
+    m_cursorsEnabled=enabled;
+    m_dragCursor=-1;
+    if (changed && !m_panels) updateOverlay();
+    emit cursorsChanged();
 }
 bool LineChart::setCursor(int which,const QString& id,qsizetype index) {
     const auto* s=findSeries(id);
     if (which<0 || which>1 || !s || index<0 || index>=s->y.size()) return false;
-    m_cursors[which]={id,index}; updateOverlay(); emit cursorsChanged(); return true;
+    // A/B 游标吸附实际采样点。拖动未换点时保留通知，避免重复合成覆盖层。
+    auto& current=m_cursors[which];
+    if (current.index!=index || current.id!=id) {
+        current={id,index};
+        if (m_cursorsEnabled && !m_panels) updateOverlay();
+    }
+    emit cursorsChanged();
+    return true;
 }
 std::optional<LineChart::Sample> LineChart::cursor(int which) const {
     if (which<0 || which>1) return {};
@@ -670,7 +681,12 @@ std::optional<LineChart::Sample> LineChart::cursor(int which) const {
     if (!s || !isDrawable(*s) || c.index<0 || c.index>=s->y.size()) return {};
     return Sample{s->id,c.index,xAt(*s,c.index),s->y[c.index]};
 }
-void LineChart::clearCursors() { m_cursors[0]={}; m_cursors[1]={}; updateOverlay(); emit cursorsChanged(); }
+void LineChart::clearCursors() {
+    const bool changed=m_cursors[0].index>=0 || m_cursors[1].index>=0;
+    m_cursors[0]={}; m_cursors[1]={};
+    if (changed && m_cursorsEnabled && !m_panels) updateOverlay();
+    emit cursorsChanged();
+}
 
 std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double radius) const {
     const int panel=panelAt(pos);

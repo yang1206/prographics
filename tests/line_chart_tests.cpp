@@ -190,6 +190,24 @@ int main(int argc, char** argv) {
     CHECK(c.setSeries({uniform}));
     CHECK(overlayImage()==noHover); // A new frame must not resurrect the old tooltip.
 
+    // Repeated requests keep notifying observers, even while the A/B overlay is hidden.
+    int cursorChanges=0;
+    const auto connection=QObject::connect(&c,&LineChart::cursorsChanged,[&]{++cursorChanges;});
+    CHECK(c.setCursor(0,"pulse",2));
+    CHECK(c.cursor(0) && c.cursor(0)->index==2 && overlayImage()==noHover);
+    c.setCursorsEnabled(true);
+    const auto shown=overlayImage();
+    CHECK(shown!=noHover);
+    CHECK(c.setCursor(0,"pulse",2) && overlayImage()==shown);
+    CHECK(c.setCursor(1,"pulse",1) && overlayImage()!=shown);
+    CHECK(c.setCursor(0,"pulse",3) && c.cursor(0) && c.cursor(0)->index==3);
+    c.clearCursors();
+    c.clearCursors();
+    CHECK(!c.cursor(0) && !c.cursor(1) && overlayImage()==noHover);
+    c.setCursorsEnabled(false);
+    CHECK(cursorChanges==8);
+    QObject::disconnect(connection);
+
     // Zoom must preserve the data under the mouse, and the other axis.
     const QPointF anchor = c.mapFromChart({12,4}).value();
     wheel(c, anchor, Qt::ShiftModifier);
