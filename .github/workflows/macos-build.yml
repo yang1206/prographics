@@ -4,40 +4,50 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   macos-build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
-          python-version: '3.9'
+          python-version: '3.12'
 
       - name: Install build tools
         run: |
-          brew install ninja cmake
+          command -v ninja || brew install ninja
+          command -v cmake || brew install cmake
 
       - name: Install Qt
-        uses: jurplel/install-qt-action@v3
+        uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.*'
+          # Qt 6.8.3's FindWrapOpenGL adds -framework AGL even when the SDK lacks it.
+          version: '6.11.1'
           arch: clang_64
+          setup-python: false
           cache: true
 
-
       - name: Configure
-        env:
-          Qt6_DIR: ${{ env.Qt6_DIR }}
+        run: cmake --preset macos -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+
+      - name: Check macOS framework dependencies
         run: |
-          cmake --preset macos
+          ninja -C build -f build-Release.ninja -t commands > "$RUNNER_TEMP/link-commands.txt"
+          if grep -Eq -- '-framework[[:space:]]+AGL([[:space:]]|$)|/AGL\.framework([/[:space:]]|$)' "$RUNNER_TEMP/link-commands.txt"; then
+            echo "::error::AGL is no longer available in the macOS SDK. Check Qt's FindWrapOpenGL and the generated link commands."
+            exit 1
+          fi
 
       - name: Build
-        run: |
-          cmake --build --preset macos-release
+        run: cmake --build --preset macos-release
