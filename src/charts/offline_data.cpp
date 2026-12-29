@@ -101,6 +101,13 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
     snapshot->m_colors.m_options = std::move(colors);
     snapshot->m_data = std::move(data);
     const auto& d = snapshot->m_data;
+    // 非零但全透明的分布仍有数据，保留一个空批次以区分空网格。
+    const auto& table = snapshot->m_colors.m_options.colorTable;
+    if (!table.empty() && std::all_of(table.begin(), table.end(), [](const QColor& c) { return c.alphaF() == 0; })) {
+        if (std::any_of(d.counts.begin(), d.counts.end(), [](auto n) { return n != 0; }))
+            snapshot->m_batches.emplace_back();
+        return snapshot;
+    }
     constexpr std::size_t batchSize = 65536;
     for (std::size_t p = 0; p < d.phaseBins; ++p) {
         const double phase = d.phaseEdges[p] + (d.phaseEdges[p + 1] - d.phaseEdges[p]) * 0.5;
@@ -113,9 +120,12 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
             transform.position = QVector2D(PRPDConstants::GL_AXIS_LENGTH * position(phase, d.phaseEdges.front(), d.phaseEdges.back()),
                 PRPDConstants::GL_AXIS_LENGTH * position(amplitude, d.amplitudeEdges.front(), d.amplitudeEdges.back()));
             transform.color = rgba(snapshot->m_colors.color(count));
-            snapshot->m_batches.back().push_back(transform);
+            // 使用插值、量化后的实际透明度，保留半透明点及其绘制顺序。
+            if (transform.color.w() != 0) snapshot->m_batches.back().push_back(transform);
         }
     }
+    if (snapshot->m_batches.size() > 1 && snapshot->m_batches.back().empty())
+        snapshot->m_batches.pop_back();
     return snapshot;
 } catch (const std::bad_alloc&) {
     fail(error, QStringLiteral("准备分布快照所需内存不足"));
