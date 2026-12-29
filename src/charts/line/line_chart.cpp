@@ -117,7 +117,6 @@ public:
         setContentsMargins(0,0,0,0);
     }
 
-    std::optional<QStringList> filter;
     std::function<void()> changed;
 
     bool allows(const QString& id) const {
@@ -126,7 +125,9 @@ public:
     }
 
     void restrictTo(std::optional<QStringList> ids) {
-        filter = std::move(ids);
+        // Only membership is indexed. observe() still adds actions in series order.
+        if (ids) filter.emplace(ids->cbegin(), ids->cend());
+        else filter.reset();
         for (auto it = entries.begin(); it != entries.end();) {
             if (filter && !filter->contains(it.key())) {
                 delete it->action;
@@ -193,6 +194,7 @@ private:
         bool allowed = true;
         bool selected = true;
     };
+    std::optional<QSet<QString>> filter;
     QHash<QString,Entry> entries;
     QColor textColor;
 
