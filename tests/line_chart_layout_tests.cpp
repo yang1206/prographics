@@ -96,6 +96,34 @@ int main(int argc,char** argv) {
         legacyCapture<ProGraphics::PRPDChart>(directory,"prpd"); legacyCapture<ProGraphics::PRPSChart>(directory,"prps");
         QFile file(directory+"/layout.json"); CHECK(file.open(QIODevice::WriteOnly)); file.write(QJsonDocument(observations).toJson());
     }
+    {
+        LayoutProbe grid;
+        grid.resize(1200,600);
+        CHECK(grid.setPanelGrid(1,2));
+        QVector<Chart::Series> data(2);
+        data[0].id="Left"; data[1].id="Right";
+        data[0].y=data[1].y={0,1,0};
+        data[0].color=Qt::green;
+        CHECK(grid.setSeries(data));
+        const auto before=grid.labels();
+        data[0].color=QColor(255,0,0,180);
+        data[0].y[1]=2;
+        CHECK(grid.setSeries(data));
+        const auto after=grid.labels();
+        CHECK(before.size()==after.size());
+        int recolored=0;
+        for (qsizetype i=0;i<before.size();++i) {
+            CHECK(before[i].text==after[i].text && before[i].baseline==after[i].baseline);
+            if (before[i].color!=after[i].color) {
+                CHECK(after[i].text=="Left" && after[i].color==data[0].color);
+                ++recolored;
+            }
+        }
+        CHECK(recolored==1);
+        grid.setAxisNameEnabled(false);
+        CHECK(grid.setSeriesColor("Left",Qt::magenta));
+        for (const auto& label:grid.labels()) CHECK(label.color!=Qt::magenta);
+    }
     LayoutProbe chart; chart.resize(900,300); style(chart,12); CHECK(chart.setViewRange({0,400},{-0.4,1.2}));
     const auto narrow=chart.plotRect(); chart.resize(1800,300); CHECK(chart.setXRange({0,400}));
     chart.labels(); // Unshown widgets defer resizeEvent; prepare the same layout used immediately before painting.
