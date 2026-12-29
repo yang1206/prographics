@@ -71,6 +71,52 @@ void testLegendButtons() {
     CHECK(button->isChecked() && action->toolTip()==tip);
 }
 
+void testSeriesLookup() {
+    LineChart chart;
+    QVector<LineChart::Series> batch(3);
+    for (int i=0;i<batch.size();++i) {
+        batch[i].id=QString::number(i);
+        batch[i].y={double(i),double(i+1)};
+    }
+    auto& original=batch[2];
+    CHECK(chart.setSeries(batch));
+    original.id="renamed";
+    CHECK(chart.series().at(2).id=="2" && !chart.setCursor(0,"renamed",1));
+    original.id="2";
+    CHECK(chart.setCursor(0,"2",1));
+    int changes=0;
+    QObject::connect(&chart,&LineChart::cursorsChanged,[&]{ ++changes; });
+    auto bad=batch;
+    bad[0].id="new";
+    bad[2].id=bad[1].id;
+    CHECK(!chart.setSeries(bad));
+    bad[2].id="other";
+    bad[2].y[1]=std::numeric_limits<double>::quiet_NaN();
+    CHECK(!chart.setSeries(bad));
+    CHECK(!chart.setCursor(0,"new",0) && !chart.setSeriesVisible("other",false));
+    CHECK(!chart.setSeriesColor("missing",Qt::red) && !chart.setSeriesColor("0",QColor()));
+    CHECK(changes==0 && chart.cursor(0) && chart.cursor(0)->y==3);
+
+    // A write must detach shared series without invalidating the lookup or changing the source.
+    const auto shared=chart.series();
+    CHECK(chart.setSeriesColor("2",Qt::red));
+    CHECK(chart.series().at(2).color==Qt::red && shared.at(2).color!=Qt::red);
+    CHECK(chart.setSeriesVisible("2",false) && !chart.cursor(0));
+    CHECK(changes==1 && shared.at(2).visible && batch.at(2).visible);
+    CHECK(chart.setSeriesVisible("2",true) && chart.cursor(0) && changes==2);
+
+    batch.swapItemsAt(0,2);
+    batch[0].y[1]=42;
+    CHECK(chart.setSeries(batch) && chart.cursor(0) && chart.cursor(0)->y==42);
+    CHECK(chart.setSeriesColor("2",Qt::green) && chart.series().first().color==Qt::green);
+    CHECK(batch.at(0).color!=Qt::green);
+    CHECK(chart.setSeries({batch.at(1)}) && !chart.cursor(0));
+    CHECK(!chart.setSeriesColor("2",Qt::red) && !chart.setSeriesVisible("0",false));
+    chart.clear();
+    CHECK(!chart.setCursor(0,"1",0) && !chart.setSeriesVisible("1",false));
+    CHECK(chart.setSeries(batch) && !chart.cursor(0));
+}
+
 void testPanels() {
     LineChart grid;
     grid.resize(1280,960);
@@ -146,6 +192,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     testLegendButtons();
     testPanels();
+    testSeriesLookup();
     LineChart manual;
     CHECK(manual.setViewRange({100,200},{-5,5}));
     LineChart::Series initial; initial.id="initial"; initial.y={0,1};
