@@ -185,7 +185,15 @@ int main(int argc, char** argv) {
     };
     const auto noHover=overlayImage();
     mouse(c,QEvent::MouseMove,*pixel,Qt::NoButton,{});
-    CHECK(overlayImage()!=noHover);
+    const auto firstHover=overlayImage();
+    CHECK(firstHover!=noHover);
+    mouse(c,QEvent::MouseMove,c.mapFromChart({18,0}).value(),Qt::NoButton,{});
+    const auto edgeHover=overlayImage();
+    CHECK(edgeHover!=noHover && edgeHover!=firstHover);
+    mouse(c,QEvent::MouseMove,c.mapFromChart({14,0}).value(),Qt::NoButton,{});
+    CHECK(overlayImage()==noHover);
+    mouse(c,QEvent::MouseMove,*pixel,Qt::NoButton,{});
+    CHECK(overlayImage()==firstHover);
     QEvent leave(QEvent::Leave); QApplication::sendEvent(&c,&leave);
     CHECK(c.setSeries({uniform}));
     CHECK(overlayImage()==noHover); // A new frame must not resurrect the old tooltip.
