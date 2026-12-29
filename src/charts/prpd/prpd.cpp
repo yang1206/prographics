@@ -7,6 +7,7 @@
 #include <QResizeEvent>
 #include <QThread>
 #include <QToolTip>
+#include <QVarLengthArray>
 #include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <cmath>
@@ -1024,12 +1025,62 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
     const auto phaseLast = bound(data.phaseEdges, maximum.x(), true);
     const auto amplitudeFirst = bound(data.amplitudeEdges, minimum.y(), false);
     const auto amplitudeLast = bound(data.amplitudeEdges, maximum.y(), true);
+    if (phaseFirst == phaseLast || amplitudeFirst == amplitudeLast) return {};
     std::optional<HistogramCell> result;
     double bestDistance = std::numeric_limits<double>::infinity();
+    const auto visible = [&](std::uint64_t count) {
+        return count != 0 && m_staticHistogram->colorScale().color(count).alphaF() != 0.0;
+    };
+    // 正交且轴对齐时，两轴的屏幕距离可独立计算。小范围和一般投影沿用逐点裁剪。
+    const auto phases = phaseLast - phaseFirst, amplitudes = amplitudeLast - amplitudeFirst;
+    // 限制临时数组大小，避免在细长的稀疏区域花更多时间排序。
+    const auto shorter = std::min(phases, amplitudes), longer = std::max(phases, amplitudes);
+    if (shorter >= 4 && longer <= 2048 && longer <= 16 * shorter && phases * amplitudes >= 64 &&
+        matrix(0, 1) == 0 && matrix(1, 0) == 0 && matrix(2, 0) == 0 && matrix(2, 1) == 0 &&
+        matrix(3, 0) == 0 && matrix(3, 1) == 0 && matrix(3, 3) == 1 &&
+        std::all_of(matrix.constData(), matrix.constData() + 16, [](float v) { return std::isfinite(v); })) {
+        if (std::abs(matrix(2, 3)) > 1.0f) return {};
+        struct Candidate { double squared; std::size_t index; };
+        QVarLengthArray<Candidate, 64> xs, ys;
+        const auto collect = [&](auto& out, const auto& edges, auto first, auto last, bool horizontal) {
+            out.reserve(last - first);
+            for (auto i = first; i < last; ++i) {
+                const auto center = centerPosition(edges, i);
+                const auto clip = matrix * QVector4D(horizontal ? center : 0, horizontal ? 0 : center, 0, 1);
+                const float value = horizontal ? clip.x() : clip.y();
+                if (!std::isfinite(value) || std::abs(value) > 1.0f) continue;
+                const double delta = horizontal ? (value + 1.0) * width() / 2.0 - pos.x()
+                                                : (1.0 - value) * height() / 2.0 - pos.y();
+                if (std::abs(delta) <= radius) out.append({delta * delta, i});
+            }
+            std::sort(out.begin(), out.end(), [](auto a, auto b) {
+                return a.squared != b.squared ? a.squared < b.squared : a.index > b.index;
+            });
+        };
+        collect(xs, data.phaseEdges, phaseFirst, phaseLast, true);
+        collect(ys, data.amplitudeEdges, amplitudeFirst, amplitudeLast, false);
+        if (ys.isEmpty()) return {};
+        // 原顺序为 phase-major，等距时取排在最后的可见格。透明格不能缩小搜索半径。
+        for (const auto x : xs) {
+            const double lower = x.squared + ys.front().squared;
+            if (lower > bestDistance) break;
+            if (result && lower == bestDistance && x.index < result->phaseBin) continue;
+            for (const auto y : ys) {
+                const double distance = x.squared + y.squared;
+                if (distance > bestDistance) break;
+                if (result && distance == bestDistance && (x.index < result->phaseBin ||
+                    (x.index == result->phaseBin && y.index <= result->amplitudeBin))) continue;
+                if (!visible(data.counts[x.index * data.amplitudeBins + y.index])) continue;
+                bestDistance = distance;
+                result = m_staticHistogram->cell(x.index, y.index);
+            }
+        }
+        return result;
+    }
     for (auto p = phaseFirst; p < phaseLast; ++p) {
         for (auto a = amplitudeFirst; a < amplitudeLast; ++a) {
             const auto count = data.counts[p * data.amplitudeBins + a];
-            if (count == 0 || m_staticHistogram->colorScale().color(count).alphaF() == 0.0) continue;
+            if (count == 0) continue;
             auto clip = matrix * QVector4D(centerPosition(data.phaseEdges, p),
                 centerPosition(data.amplitudeEdges, a), 0.0f, 1.0f);
             if (clip.w() <= 1e-8f || std::abs(clip.x()) > clip.w() ||
@@ -1040,7 +1091,7 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
             // GL_POINTS 当前绘制方形点；不能把整个非零网格都当成点。
             if (std::abs(dx) > radius || std::abs(dy) > radius) continue;
             const double distance = dx * dx + dy * dy;
-            if (distance <= bestDistance) {
+            if (distance <= bestDistance && visible(count)) {
                 bestDistance = distance;
                 result = m_staticHistogram->cell(p, a);
             }
