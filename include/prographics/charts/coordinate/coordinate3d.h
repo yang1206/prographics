@@ -315,6 +315,24 @@ namespace ProGraphics {
     Camera camera() const { return m_camera; }
 
   protected:
+    // 同一帧的坐标、文字和图表数据共用一组矩阵，view 可包含图表的局部变换。
+    struct ChartMatrices {
+      QMatrix4x4 projection;
+      QMatrix4x4 view;
+    };
+
+    void paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
+    Camera &viewCamera() { return m_camera; }
+    const Camera &viewCamera() const { return m_camera; }
+    // 视口或显示模式改变时只重新取景，显式重置时才恢复初始视角。
+    virtual void adjustCameraForDisplayMode(int w, int h, bool reset);
+
+    // 仅调整交给渲染器的副本，保留调用方的原始配置。
+    virtual void layoutAxisNames(AxisName::Config &) const {}
+    virtual void layoutAxisTicks(AxisTicks::Config &) const {}
+    void updateNameSystem();
+    void updateTickSystem();
+
     /**
      * @brief 初始化OpenGL对象
      */
@@ -372,21 +390,6 @@ namespace ProGraphics {
      * @brief 更新网格系统
      */
     void updateGridSystem();
-
-    /**
-     * @brief 更新名称系统
-     */
-    void updateNameSystem();
-
-    /**
-     * @brief 更新刻度系统
-     */
-    void updateTickSystem();
-
-    /**
-     * @brief 根据显示模式调整相机
-     */
-    void adjustCameraForDisplayMode();
 
     /**
      * @brief 计算最佳相机参数

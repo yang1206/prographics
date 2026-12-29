@@ -56,6 +56,7 @@ int main(int argc, char* argv[]) {
     auto* charts = new QHBoxLayout;
     auto* prpd = new ProGraphics::PRPDChart(&window);
     auto* prps = new ProGraphics::PRPSChart(&window);
+    prps->setAdaptiveLayoutEnabled(true); // 示例开启自适应布局，库默认关闭
     charts->addWidget(prpd);
     charts->addWidget(prps);
     layout->addLayout(charts);
@@ -123,8 +124,14 @@ PRPD 将当前幅值范围分为 100 个格子，按相位和幅值累计频次�
 
 每个输入周期形成一组脉冲竖线，新周期从后方加入，旧周期向前滚动并移出。最多保留 80 个周期，超出后移除最老周期。
 
+调用 `prps->setAdaptiveLayoutEnabled(true)` 即可开启自适应布局。图表按视口的实际宽高比做透视投影，宽窗口中延长相位轴，幅值轴与序列轴保持相同比例。窗口大小改变时保留当前旋转和缩放。调用 `resetCameraToOptimalView()` 可回到初始视角。
+
+实时数据、静态事件、参考线和鼠标拾取共用这套布局。轴名和刻度自动留出间距，空间不足时会略去重叠的标签。切换布局不会改变数据、量程或播放状态。
+
 | API | 用法 |
 |---|---|
+| `setAdaptiveLayoutEnabled(bool enabled)` | 默认关闭。传入 `false` 恢复原相机和调用方的标签配置 |
+| `isAdaptiveLayoutEnabled() const` | 查询当前图表是否启用了自适应布局 |
 | `setUpdateInterval(int intervalMs)` | 设置动画更新间隔，默认 20ms，必须大于 0；改变间隔不改变滚动速度 |
 | `setPlaybackRate(double rate)` | 设置当前图表的滚动动画时间倍率，默认 1.0；接受正有限数，例如 0.1、0.2、0.5、1.0；非法值被拒绝并保留原倍率 |
 | `playbackRate() const` | 返回当前滚动动画时间倍率，类型为 double |
@@ -388,7 +395,10 @@ prpd->setTicksFormatter('y', [](float value) {
 
 ## 示例与压力测试
 
-启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。示例提供数据生成、量程切换、参考线及暂停控制。点击左侧控制面板顶部的“离线示例”按钮，可打开静态图谱；在“事件数量”中填写条数后点击“生成数据”，通过 PRPD、PRPS 页签分别查看分布和事件序列。在 PRPD 页签中切换“矩形选区”或“多边形圈选”，提交后可查看选区的相位和幅值范围。
+启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPS 自适应布局**，库本身仍默认关闭。
+
+- **实时示例** 在左侧生成数据，拖动两张图之间的分隔条或调整窗口宽度，观察相位轴的变化。取消勾选可对比原布局，点击“重置”会重新勾选。
+- **离线示例** 点击左侧的“离线示例”，在“PRPS 事件序列”页签用顶部复选框切换布局，无需重新生成事件。可在“事件数量”中填写条数后点击“生成数据”。切换到 PRPD 页签后，可选择“矩形选区”或“多边形圈选”，提交后查看选区的相位和幅值范围。
 
 在示例左侧选择 **调试工具 → 性能压力测试**，设置通道数、相位点数、周期速率和测试时长，开始测试后可导出 CSV。比较性能时使用 Release，并保持设备、窗口尺寸、屏幕缩放和负载一致。
 

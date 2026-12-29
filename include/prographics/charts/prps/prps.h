@@ -12,6 +12,7 @@
 #include "prographics/utils/utils.h"
 #include <memory>
 #include <deque>
+#include <optional>
 #include <vector>
 
 class QLabel;
@@ -101,6 +102,15 @@ namespace ProGraphics {
     explicit PRPSChart(QWidget *parent = nullptr);
 
     ~PRPSChart() override;
+
+    /**
+     * @brief 启用按视口宽高比取景的 PRPS 布局，默认关闭。
+     *
+     * 宽窗口延长相位轴，幅值和序列轴等比缩放。调整窗口时保留旋转与缩放，
+     * 关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
+     */
+    void setAdaptiveLayoutEnabled(bool enabled);
+    bool isAdaptiveLayoutEnabled() const { return m_adaptiveLayout != nullptr; }
 
     // 快照可在工作线程 prepare；提交及图表查询在所属 GUI 线程调用。
     bool setStaticEvents(PRPSEventSnapshot::Ptr snapshot);
@@ -336,6 +346,11 @@ namespace ProGraphics {
 
     void paintGLObjects() override;
 
+    ChartMatrices chartMatrices() const;
+    void adjustCameraForDisplayMode(int w, int h, bool reset) override;
+    void layoutAxisNames(AxisName::Config &names) const override;
+    void layoutAxisTicks(AxisTicks::Config &ticks) const override;
+
     void showEvent(QShowEvent *event) override;
 
     void hideEvent(QHideEvent *event) override;
@@ -360,8 +375,11 @@ namespace ProGraphics {
       std::vector<Transform2D> transforms;
     };
 
+    struct AdaptiveLayout;
+
     // ==================== 成员变量 ====================
 
+    std::unique_ptr<AdaptiveLayout> m_adaptiveLayout;
     float m_threshold = 0.1f;
     ChartDataMode m_dataMode = ChartDataMode::Realtime;
     PRPSEventSnapshot::Ptr m_staticEvents;
@@ -409,7 +427,7 @@ namespace ProGraphics {
 
     void processCycle(const std::vector<float> &cycleData);
 
-    void paintStaticEvents();
+    void paintStaticEvents(const ChartMatrices &matrices);
     void layoutStaticOverlay();
     bool rejectStaticConfiguration(const char* method) const;
 
@@ -444,7 +462,7 @@ namespace ProGraphics {
 
     void syncPhaseAmplitudePlaneDrawers();
 
-    void paintPhaseAmplitudePlaneLines();
+    void paintPhaseAmplitudePlaneLines(const ChartMatrices &matrices);
 
     bool hasVisiblePhaseAmplitudePlaneLines() const;
   };

@@ -3,9 +3,36 @@
 #include "prographics/charts/coordinate/grid.h"
 #include "prographics/charts/base/gl_widget.h"
 #include <QMouseEvent>
+#include <QRegion>
+#include <algorithm>
+#include <utility>
 #include "core/renderer/coordinate_text_layer_p.h"
 
 namespace ProGraphics {
+  namespace {
+    // 字形投影后再避让，按轴名、X/Y 刻度、纵深刻度的收集顺序保留标签。
+    void fitLabels(QVector<TextRenderer::ScreenLabel> &labels, const QSize &size) {
+      const QRectF area = QRectF(QPointF(), size).adjusted(2, 2, -2, -2);
+      QRegion occupied;
+      qsizetype count = 0;
+      for (qsizetype i = 0; i < labels.size(); ++i) {
+        auto &label = labels[i];
+        QRectF ink = QRectF(label.bounds).translated(label.baseline);
+        if (ink.isEmpty() || ink.width() > area.width() || ink.height() > area.height()) continue;
+        const QPointF pos(qBound(area.left(), ink.left(), area.right() - ink.width()),
+                          qBound(area.top(), ink.top(), area.bottom() - ink.height()));
+        label.baseline += pos - ink.topLeft();
+        ink.moveTopLeft(pos);
+        const QRect bounds = ink.toAlignedRect();
+        if (occupied.intersects(bounds)) continue;
+        occupied += bounds.adjusted(-2, -2, 2, 2);
+        if (count != i) labels[count] = std::move(label);
+        ++count;
+      }
+      labels.resize(count);
+    }
+  }
+
   // 定义着色器源代码
   const char *Coordinate3D::vertexShaderSource = R"(
     #version 410 core
@@ -129,8 +156,12 @@ void main() {
   }
 
   void Coordinate3D::paintGLObjects() {
-    const QMatrix4x4 model = m_camera.getViewMatrix();
-    const QMatrix4x4 projection = m_camera.getProjectionMatrix();
+    paintCoordinates({m_camera.getProjectionMatrix(), m_camera.getViewMatrix()});
+  }
+
+  void Coordinate3D::paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap) {
+    const auto &projection = matrices.projection;
+    const auto &view = matrices.view;
     {
       auto timing = measureRenderStage(RenderStage::Geometry);
       glDisable(GL_SCISSOR_TEST);
@@ -141,45 +172,44 @@ void main() {
         glEnable(GL_BLEND);
         m_program->bind();
         m_program->setUniformValue("projection", projection);
-        m_program->setUniformValue("view", model);
+        m_program->setUniformValue("view", view);
         m_program->setUniformValue("model", QMatrix4x4());
-        if (m_config.axis.enabled) m_axisSystem->render(projection, model);
-        if (m_config.grid.enabled) m_gridSystem->render(projection, model);
+        if (m_config.axis.enabled) m_axisSystem->render(projection, view);
+        if (m_config.grid.enabled) m_gridSystem->render(projection, view);
         m_program->release();
       }
     }
 
     if (renderOptions().text) {
       auto timing = measureRenderStage(RenderStage::Text);
-      const auto paint = [&](QPainter& painter) {
-        if (m_nameSystem) m_nameSystem->render(painter, model, projection, width(), height());
-        if (m_tickSystem) m_tickSystem->render(painter, model, projection, width(), height());
-      };
-      const auto collect = [&](QPainter& painter,QVector<TextRenderer::ScreenLabel>& labels) {
-        if (m_nameSystem) m_nameSystem->collect(painter,model,projection,width(),height(),labels);
-        if (m_tickSystem) m_tickSystem->collect(painter,model,projection,width(),height(),labels);
+      const auto collect = [&](QPainter &painter, QVector<TextRenderer::ScreenLabel> &labels) {
+        if (m_nameSystem) m_nameSystem->collect(painter, view, projection, width(), height(), labels);
+        if (m_tickSystem) m_tickSystem->collect(painter, view, projection, width(), height(), labels);
+        if (avoidLabelOverlap) fitLabels(labels, size());
       };
       bool rebuilt = false;
       const bool cached = renderOptions().cachedText && m_textLayer &&
-          m_textLayer->render(*this, model, projection, collect, rebuilt);
+          m_textLayer->render(*this, view, projection, collect, rebuilt);
       recordTextCacheState(cached, rebuilt);
       if (!cached) {
-        // 显式关闭缓存或纹理不可用时，使用原有文字路径。
+        // 缓存不可用时也使用同一份屏幕排版。
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        paint(painter);
+        QVector<TextRenderer::ScreenLabel> labels;
+        collect(painter, labels);
+        for (const auto &label : labels) {
+          painter.setFont(label.font);
+          painter.setPen(label.color);
+          painter.drawText(label.baseline, label.text);
+        }
       }
     }
   }
 
   void Coordinate3D::resizeGL(int w, int h) {
+    if (w <= 0 || h <= 0) return;
     BaseGLWidget::resizeGL(w, h);
-    if (m_config.displayMode != DisplayMode3D::FreeView) {
-      adjustCameraForDisplayMode();
-    } else {
-      // 自由模式只更新纵横比
-      m_camera.setAspectRatio(float(w) / float(h));
-    }
+    adjustCameraForDisplayMode(w, h, false);
   }
 
   void Coordinate3D::setConfig(const Config &config) {
@@ -474,21 +504,18 @@ void main() {
 
   void Coordinate3D::setDisplayMode(DisplayMode3D mode) {
     m_config.displayMode = mode;
-    adjustCameraForDisplayMode();
+    adjustCameraForDisplayMode(width(), height(), false);
   }
 
   void Coordinate3D::setDisplaySettings(const Config::DisplaySettings &settings) {
     m_config.displaySettings = settings;
     if (m_config.displayMode != DisplayMode3D::FreeView) {
-      adjustCameraForDisplayMode();
+      adjustCameraForDisplayMode(width(), height(), false);
     }
   }
 
   void Coordinate3D::resetCameraToOptimalView() {
-    auto params = calculateOptimalCameraParams(width(), height());
-    m_camera.setPosition(params.position);
-    m_camera.setFov(params.fov);
-    m_camera.setAspectRatio(static_cast<float>(width()) / height());
+    adjustCameraForDisplayMode(width(), height(), true);
     update();
   }
 
@@ -690,6 +717,7 @@ void main() {
     nameConfig.z.visible = m_config.axis.z.visible && m_config.names.enabled && m_config.names.z.visible;
     nameConfig.z.style = m_config.names.z.style;
 
+    layoutAxisNames(nameConfig);
     m_nameSystem->setConfig(nameConfig);
   }
 
@@ -724,15 +752,22 @@ void main() {
       tickConfig.z.alignment = Qt::AlignLeft | Qt::AlignVCenter;
     }
 
+    layoutAxisTicks(tickConfig);
     m_tickSystem->setConfig(tickConfig);
   }
 
-  void Coordinate3D::adjustCameraForDisplayMode() {
-    int windowWidth = width();
-    int windowHeight = height();
+  void Coordinate3D::adjustCameraForDisplayMode(int windowWidth, int windowHeight, bool reset) {
     // 防止除零错误
     if (windowWidth <= 0) windowWidth = 800;
     if (windowHeight <= 0) windowHeight = 600;
+
+    if (reset) {
+      const auto params = calculateOptimalCameraParams(windowWidth, windowHeight);
+      m_camera.setPosition(params.position);
+      m_camera.setFov(params.fov);
+      m_camera.setAspectRatio(static_cast<float>(windowWidth) / windowHeight);
+      return;
+    }
 
     const auto &settings = m_config.displaySettings;
 

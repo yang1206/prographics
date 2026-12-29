@@ -34,6 +34,12 @@ QWidget* createOfflineDemo() {
     auto* charts = new QTabWidget(window);
     auto* prpd = new PRPDChart(charts);
     auto* prps = new PRPSChart(charts);
+    prps->setAdaptiveLayoutEnabled(true);
+    auto* adaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"), window);
+    adaptiveLayoutCheck->setChecked(prps->isAdaptiveLayoutEnabled());
+    adaptiveLayoutCheck->setToolTip(QStringLiteral("调整窗口宽度，观察相位轴的变化。取消勾选可对比同一批事件的原布局。"));
+    controls->addWidget(adaptiveLayoutCheck);
+    QObject::connect(adaptiveLayoutCheck, &QCheckBox::toggled, prps, &PRPSChart::setAdaptiveLayoutEnabled);
     auto* tooltipCheck = new QCheckBox(QStringLiteral("悬浮提示"), window);
     auto* legendCheck = new QCheckBox(QStringLiteral("颜色分度条"), window);
     tooltipCheck->setChecked(prpd->isStaticTooltipEnabled());
@@ -64,11 +70,14 @@ QWidget* createOfflineDemo() {
     auto* status = new QLabel(QStringLiteral("正在后台准备快照…"), window);
     status->setWordWrap(true);
     layout->addWidget(status);
-    const auto updateSelectionControls = [=](int tab) {
-        selectionControls->setEnabled(tab == 0);
+    const auto updateTabControls = [=](int tab) {
+        adaptiveLayoutCheck->setVisible(tab == 1);
+        tooltipCheck->setVisible(tab == 0);
+        legendCheck->setVisible(tab == 0);
+        selectionControls->setVisible(tab == 0);
     };
-    updateSelectionControls(charts->currentIndex());
-    QObject::connect(charts, &QTabWidget::currentChanged, window, updateSelectionControls);
+    updateTabControls(charts->currentIndex());
+    QObject::connect(charts, &QTabWidget::currentChanged, window, updateTabControls);
     QObject::connect(selectionMode, &QComboBox::currentIndexChanged, prpd, [=](int) {
         prpd->setSelectionMode(static_cast<Coordinate2D::SelectionMode>(selectionMode->currentData().toInt()));
     });
