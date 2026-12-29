@@ -16,6 +16,8 @@ namespace ProGraphics {
 class CoordinateTextLayer final : protected QOpenGLFunctions {
 public:
     explicit CoordinateTextLayer(QOpenGLWidget& widget) {
+        QObject::connect(qGuiApp,&QGuiApplication::fontDatabaseChanged,
+                         &m_connectionOwner,[this] { m_atlas.forgetLabels(); invalidate(); });
         m_cleanup=QObject::connect(widget.context(),&QOpenGLContext::aboutToBeDestroyed,
             &m_connectionOwner,[this,&widget] {
                 widget.makeCurrent(); releaseGL(); widget.doneCurrent();
@@ -112,6 +114,7 @@ private:
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&m_maxTextureSize); m_initialized=true; return true;
     }
     void releaseGL() {
+        m_atlas.forgetLabels();
         m_texture.reset(); m_buffer.destroy(); m_vao.destroy(); m_program.reset();
         m_bufferCapacity=0; m_initialized=false; m_failed=false; m_dirty=true; m_hasLayout=false;
     }
