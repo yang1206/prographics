@@ -28,7 +28,12 @@ void fail(QString* error, const QString& message) { if (error) *error = message;
 float position(double value, double low, double high) {
     return static_cast<float>((value - low) / (high - low));
 }
-QVector4D rgba(const QColor& c) { return QVector4D(c.redF(), c.greenF(), c.blueF(), c.alphaF()); }
+QVector4D rgba(const QColor& c) {
+    // HSV、HSL 等颜色按通道读取时会重复转换到 RGB。
+    float r, g, b, a;
+    c.getRgbF(&r, &g, &b, &a);
+    return {r, g, b, a};
+}
 }
 
 double CountColorScale::normalized(std::uint64_t count) const {
@@ -53,12 +58,12 @@ QColor CountColorScale::colorAt(double t) const {
     const auto low = static_cast<std::size_t>(index);
     const auto high = std::min(low + 1, table.size() - 1);
     const double f = index - static_cast<double>(low);
-    const QColor& a = table[low];
-    const QColor& b = table[high];
-    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * f,
-        a.greenF() + (b.greenF() - a.greenF()) * f,
-        a.blueF() + (b.blueF() - a.blueF()) * f,
-        a.alphaF() + (b.alphaF() - a.alphaF()) * f);
+    const auto a = rgba(table[low]);
+    const auto b = rgba(table[high]);
+    return QColor::fromRgbF(a.x() + (b.x() - a.x()) * f,
+        a.y() + (b.y() - a.y()) * f,
+        a.z() + (b.z() - a.z()) * f,
+        a.w() + (b.w() - a.w()) * f);
 }
 
 std::vector<CountColorTick> CountColorScale::ticks() const {
