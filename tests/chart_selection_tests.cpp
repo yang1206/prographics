@@ -295,6 +295,7 @@ void staticPrpdReusesUploadedInstances() {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc, argv);
     if (app.arguments().contains("--gl")) staticPrpdReusesUploadedInstances();
