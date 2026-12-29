@@ -245,6 +245,7 @@ struct LineChart::Gpu {
 struct LineChart::Layout {
     Coordinate2D::Config config;
     QSize widgetSize;
+    QVector<Range> seriesY;
     int legendHeight=0;
     Range x,y;
     qreal dpr=0;
@@ -333,6 +334,8 @@ bool LineChart::setSeries(QVector<Series> series) {
     QVector<QPair<Range,Range>> bounds;
     QSet<QString> ids;
     double xmin=std::numeric_limits<double>::infinity(), xmax=-xmin, ymin=xmin, ymax=-xmin;
+    QVector<Range> seriesY;
+    seriesY.reserve(series.size());
     qsizetype count=0;
     for (const auto& s:series) {
         if (s.id.isEmpty() || ids.contains(s.id) || !s.color.isValid()) return false;
@@ -350,6 +353,7 @@ bool LineChart::setSeries(QVector<Series> series) {
             low=std::min(low,y); high=std::max(high,y);
         }
         ymin=std::min(ymin,low); ymax=std::max(ymax,high);
+        seriesY.append(Range{low,high});
         if (m_panels && !s.y.isEmpty()) {
             bounds.append({expanded(xAt(s,0),previous,false),expanded(low,high,true)});
         } else if (m_panels) {
@@ -357,6 +361,7 @@ bool LineChart::setSeries(QVector<Series> series) {
         }
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
+    m_layout->seriesY=std::move(seriesY);
     m_series=std::move(series);
     if (m_legend) for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
     m_dataX=count ? expanded(xmin,xmax,false) : Range{};
@@ -685,6 +690,12 @@ std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double rad
         if (m_panels && panel!=j) continue;
         const auto& s=m_series.at(j);
         if (!isDrawable(s) || s.y.isEmpty()) continue;
+        // Y 投影单调递减。沿用逐点投影和平方距离，保留边界及后序列等距优先规则。
+        const auto y=m_layout->seriesY.at(j);
+        const double top=toWidget({0,y.max},plot,range).y()-pos.y();
+        if (top>0 && top*top>distance) continue;
+        const double bottom=toWidget({0,y.min},plot,range).y()-pos.y();
+        if (bottom<0 && bottom*bottom>distance) continue;
         const double low=value.x()-dx, high=value.x()+dx;
         qsizetype first=0,last=s.y.size();
         if (!s.x.isEmpty()) {
