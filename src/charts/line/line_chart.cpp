@@ -823,7 +823,6 @@ void LineChart::paintCoordinateGeometry() {
         auto& grid=grids[i];
         if (!grid) {
             grid=std::make_unique<Grid>();
-            grid->initialize();
             item.gridDirty=true;
         }
         if (item.gridDirty) {
@@ -840,6 +839,8 @@ void LineChart::paintCoordinateGeometry() {
             cfg.xy.positions1=positions(item.xs);
             cfg.xy.positions2=positions(item.ys);
             grid->setConfig(cfg);
+            // 首次上传前先应用面板刻度，避免为每个子图分配默认三面网格和正弦线。
+            grid->initialize();
             item.gridDirty=false;
         }
         drawCoordinateGeometry(item.projection,QMatrix4x4(),*grid);
