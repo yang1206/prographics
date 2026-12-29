@@ -475,8 +475,14 @@ void PRPSChart::addCycleData(const std::vector<float>& cycleData) {
 
 void PRPSChart::setDisplayLineCount(int count) {
     if (rejectStaticConfiguration("setDisplayLineCount")) return;
+    // 非正值和不小于采样点数的值均显示完整周期。保留请求值供采样点数改变后使用。
+    const auto effective = [this](int value) {
+        return value > 0 && value < m_phasePoints ? value : m_phasePoints;
+    };
+    const bool changed = effective(count) != effective(m_displayLineCount);
     m_displayLineCount = count;
-    recalculateLineGroups();
+    if (changed) recalculateLineGroups();
+    else update();
 }
 
 void PRPSChart::buildLineTransformsFromCycle(const std::vector<float>& cycleData,

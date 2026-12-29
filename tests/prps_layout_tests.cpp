@@ -10,6 +10,44 @@
 } } while (false)
 
 namespace {
+void checkDisplayLineCount(bool render) {
+    ProGraphics::PRPSChart chart;
+    chart.pause(false);
+    chart.setPhasePoint(4);
+    chart.setFixedRange(-75, -30);
+    chart.setDisplayLineCount(0);
+    chart.addCycleData({-61, -42, -52, -66});
+    QImage full;
+    if (render) {
+        chart.setFormat(ProGraphics::chartSurfaceFormat());
+        chart.setAttribute(Qt::WA_DontShowOnScreen);
+        chart.resize(640, 480);
+        chart.show();
+        QApplication::processEvents();
+        full = chart.grabFramebuffer();
+        CHECK(!full.isNull());
+    }
+    for (int requested : {0, -1, 4, 5, 5}) {
+        chart.setDisplayLineCount(requested);
+        CHECK(chart.displayLineCount() == requested);
+        if (render) CHECK(chart.grabFramebuffer() == full);
+    }
+    chart.setPhasePoint(10);
+    CHECK(chart.displayLineCount() == 5);
+    chart.addCycleData({-49, -41, -45, -49, -52, -39, -42, -51, -55, -40});
+    if (render) {
+        const auto reduced = chart.grabFramebuffer();
+        chart.setDisplayLineCount(0);
+        CHECK(chart.grabFramebuffer() != reduced);
+        chart.setDisplayLineCount(5);
+        chart.setDisplayLineCount(5);
+        CHECK(chart.grabFramebuffer() == reduced);
+    }
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare({})));
+    chart.setDisplayLineCount(8);
+    CHECK(chart.displayLineCount() == 5);
+}
+
 class LayoutProbe : public ProGraphics::PRPSChart {
 public:
     // Exercise the same viewport update as resizeGL without creating a GL context.
@@ -119,6 +157,7 @@ int main(int argc, char** argv) {
     CHECK(std::abs(chart.camera().getAspectRatio() - 800.0f / 450.0f) < 1e-5f);
     CHECK(chart.config().ticks.x.offset == QVector3D(0, 0, 0.75f));
 
+    checkDisplayLineCount(app.arguments().contains("--gl"));
     chart.setDisplayMode(ProGraphics::Coordinate3D::DisplayMode3D::BestFit);
     chart.rotateAndZoom();
     const auto manualView = chart.chartMatrices().view;
