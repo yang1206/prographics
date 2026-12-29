@@ -686,29 +686,51 @@ std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double rad
         const auto& s=m_series.at(j);
         if (!isDrawable(s) || s.y.isEmpty()) continue;
         const double low=value.x()-dx, high=value.x()+dx;
-        qsizetype first=0,last=s.y.size();
-        if (!s.x.isEmpty()) {
-            first=std::lower_bound(s.x.cbegin(),s.x.cend(),low)-s.x.cbegin();
-            last=std::upper_bound(s.x.cbegin(),s.x.cend(),high)-s.x.cbegin();
-        } else {
-            // 二分实际计算出的 X，涵盖大起点、小步长造成的重复可表示坐标。
-            const auto bound=[&](double target,bool upper) {
-                qsizetype lo=0,hi=s.y.size();
-                while(lo<hi) {
-                    qsizetype mid=lo+(hi-lo)/2; double x=xAt(s,mid);
-                    if(x<target || (upper && x==target)) lo=mid+1; else hi=mid;
-                }
-                return lo;
-            };
-            first=bound(low,false); last=bound(high,true);
+        // 整条序列落在同一条竖线上时，水平距离无法进一步缩小搜索范围。
+        const double firstX=xAt(s,0);
+        if (firstX==xAt(s,s.y.size()-1)) {
+            if (firstX<low || firstX>high) continue;
+            const double pixelX=toWidget({firstX,0},plot,range).x();
+            const double deltaX=pixelX-pos.x();
+            if (pixelX<plot.left() || pixelX>plot.right() || deltaX*deltaX>distance) continue;
+            qsizetype best=-1;
+            for (qsizetype i=0;i<s.y.size();++i) {
+                const double pixelY=std::lerp(plot.bottom(),plot.top(),(s.y[i]-range.top())/range.height());
+                if (pixelY<plot.top() || pixelY>plot.bottom()) continue;
+                const QPointF delta{deltaX,pixelY-pos.y()};
+                const double d=QPointF::dotProduct(delta,delta);
+                if (d<=distance) { distance=d; best=i; }
+            }
+            if (best>=0) result=Sample{s.id,best,firstX,s.y[best]};
+            continue;
         }
-        for (qsizetype i=first;i<last;++i) {
-            const QPointF point{xAt(s,i),s.y[i]};
-            const QPointF pixel=toWidget(point,plot,range);
-            if (!plot.contains(pixel)) continue;
-            auto delta=pixel-pos; double d=QPointF::dotProduct(delta,delta);
-            if (d<=distance) { distance=d; result=Sample{s.id,i,point.x(),point.y()}; }
+        // 按实际 X 二分，等间隔数据也可能因舍入出现重复坐标。
+        qsizetype right=0,end=s.y.size();
+        while (right<end) {
+            const auto mid=right+(end-right)/2;
+            if (xAt(s,mid)<value.x()) right=mid+1;
+            else end=mid;
         }
+        qsizetype left=right-1,best=-1;
+        const auto visit=[&](qsizetype i,int direction) {
+            const double x=xAt(s,i);
+            if (x<low || x>high) return false;
+            const QPointF pixel=toWidget({x,s.y[i]},plot,range);
+            const auto delta=pixel-pos;
+            // 仅当投影已越过鼠标且水平距离严格超出当前半径时，才可停止这一侧。
+            if (direction*delta.x()>0 && delta.x()*delta.x()>distance) return false;
+            if (plot.contains(pixel)) {
+                const double d=QPointF::dotProduct(delta,delta);
+                // 保持原顺序扫描的平局规则：后序列、较大索引优先。
+                if (d<distance || (d==distance && i>best)) { distance=d; best=i; }
+            }
+            return true;
+        };
+        while (left>=0 || right<s.y.size()) {
+            if (left>=0 && !visit(left--,-1)) left=-1;
+            if (right<s.y.size() && !visit(right++,1)) right=s.y.size();
+        }
+        if (best>=0) result=Sample{s.id,best,xAt(s,best),s.y[best]};
     }
     return result;
 }

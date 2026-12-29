@@ -142,8 +142,61 @@ void testPanels() {
     CHECK(grid.setPanelGrid(0,0));
 }
 
+void testCursorSearch() {
+    LineChart chart;
+    chart.resize(900,480);
+    LineChart::Series a,b;
+    a.id="uniform"; b.id="irregular";
+    for (int i=0;i<512;++i) {
+        a.y.append(std::sin(i*0.1));
+        b.x.append(double(i/4)*4);
+        b.y.append(std::cos(i*0.17));
+    }
+    CHECK(chart.setSeries({a,b}));
+    CHECK(chart.setViewRange({20,490},{-0.8,0.8}));
+    const auto plot=chart.plotRect();
+    const double drag=std::hypot(chart.width(),chart.height());
+    // Compare hover and Alt-drag with an exhaustive screen-space search, including clipped points.
+    for (int k=0;k<=40;++k) {
+        const QPointF pos(plot.left()+plot.width()*k/40,plot.center().y()+100*std::sin(k));
+        for (double radius : {8.0,drag}) {
+            double best=radius*radius;
+            QString id;
+            qsizetype index=-1;
+            for (const auto& s:chart.series()) {
+                for (qsizetype i=0;i<s.y.size();++i) {
+                    const auto pixel=chart.mapFromChart({s.x.isEmpty()?double(i):s.x[i],s.y[i]}).value();
+                    const auto delta=pixel-pos;
+                    const double d=QPointF::dotProduct(delta,delta);
+                    if (plot.contains(pixel) && d<=best) { best=d; id=s.id; index=i; }
+                }
+            }
+            const auto hit=chart.sampleAt(pos,radius);
+            CHECK(bool(hit)==(index>=0));
+            if (hit) CHECK(hit->seriesId==id && hit->index==index);
+        }
+    }
+    a.x=b.x={200,200,200,300};
+    a.y=b.y={0,0,0,0};
+    CHECK(chart.setSeries({a,b}));
+    const auto pos=chart.mapFromChart({201,0}).value();
+    const auto tie=chart.sampleAt(pos,drag);
+    CHECK(tie && tie->seriesId==b.id && tie->index==2);
+    chart.setCursorsEnabled(true);
+    mouse(chart,QEvent::MouseButtonPress,pos,Qt::LeftButton,Qt::LeftButton,Qt::AltModifier);
+    CHECK(chart.cursor(0) && chart.cursor(0)->seriesId==b.id && chart.cursor(0)->index==2);
+    mouse(chart,QEvent::MouseButtonRelease,pos,Qt::LeftButton,{});
+    b.x.fill(200);
+    b.y={-1,0,0,1};
+    CHECK(chart.setSeries({b}));
+    const auto vertical=chart.sampleAt(pos,drag);
+    CHECK(vertical && vertical->index==2);
+    CHECK(!chart.sampleAt(pos,0));
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    testCursorSearch();
     testLegendButtons();
     testPanels();
     LineChart manual;
