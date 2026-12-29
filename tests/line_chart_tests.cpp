@@ -1,5 +1,8 @@
 #include "prographics/charts/line/line_chart.h"
 #include <QApplication>
+#include <QAction>
+#include <QToolBar>
+#include <QToolButton>
 #include <QMouseEvent>
 #include <QImage>
 #include <QWheelEvent>
@@ -20,6 +23,39 @@ void wheel(LineChart& c, QPointF p, Qt::KeyboardModifiers mods = {}) {
     QWheelEvent e(p, c.mapToGlobal(p), {}, {0,120}, {}, mods, Qt::NoScrollPhase, false);
     QApplication::sendEvent(&c, &e);
 }
+void testLegendButtons() {
+    LineChart chart;
+    chart.resize(900,480);
+    auto cfg=chart.config();
+    cfg.ticks.x.style.color=QColor("#465670");
+    chart.setConfig(cfg);
+    QVector<LineChart::Series> batch(8);
+    for (int i=0;i<8;++i) {
+        auto& s=batch[i];
+        s.id=QStringLiteral("CH%1").arg(i+1);
+        s.color=QColor::fromHsv(40*i,190,220);
+        s.y={0,1};
+    }
+    CHECK(chart.setSeries(batch));
+    chart.setLegendEnabled(true);
+    auto* bar=chart.findChild<QToolBar*>();
+    CHECK(bar && bar->actions().size()==8);
+    auto* action=bar->actions().at(2);
+    auto* button=qobject_cast<QToolButton*>(bar->widgetForAction(action));
+    CHECK(button && button->isChecked() && button->cursor().shape()==Qt::PointingHandCursor);
+    const auto shown=action->icon().pixmap(bar->iconSize()).toImage();
+    const auto tip=action->toolTip();
+    button->click();
+    CHECK(!button->isChecked() && action->toolTip()!=tip);
+    CHECK(shown!=action->icon().pixmap(bar->iconSize()).toImage());
+    CHECK(button->sizeHint().height()<=bar->height());
+    CHECK(chart.setSeries(batch) && !button->isChecked());
+    CHECK(chart.setSeriesVisible("CH3",false) && !button->isEnabled());
+    CHECK(chart.setSeriesVisible("CH3",true) && !button->isChecked());
+    button->click();
+    CHECK(button->isChecked() && action->toolTip()==tip);
+}
+
 void testPanels() {
     LineChart grid;
     grid.resize(1280,960);
@@ -93,6 +129,7 @@ void testPanels() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    testLegendButtons();
     testPanels();
     LineChart manual;
     CHECK(manual.setViewRange({100,200},{-5,5}));

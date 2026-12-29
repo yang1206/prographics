@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPainter>
+#include <QPainterPath>
 #include <QResizeEvent>
 #include <QSet>
 #include <QScopedValueRollback>
@@ -110,7 +111,7 @@ public:
     explicit LineLegend(QWidget* parent) : QToolBar(parent) {
         setMovable(false);
         setFloatable(false);
-        setIconSize({18, 10});
+        setIconSize({24, 16});
         setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         setAttribute(Qt::WA_NoMousePropagation);
         setContentsMargins(0,0,0,0);
@@ -146,6 +147,8 @@ public:
             entry.action = addAction(QString());
             entry.action->setObjectName(QStringLiteral("legend.") + s.id);
             entry.action->setCheckable(true);
+            if (auto* button=widgetForAction(entry.action))
+                button->setCursor(Qt::PointingHandCursor);
             connect(entry.action, &QAction::triggered, this, [this,id=s.id](bool checked) {
                 auto& item = entries[id];
                 item.selected = checked;
@@ -167,9 +170,19 @@ public:
     void setTextColor(QColor color) {
         if (color == textColor) return;
         textColor = color;
-        setStyleSheet(QStringLiteral("QToolBar { border: 0; padding: 0; spacing: 1px; } "
-            "QToolButton { color: %1; background: transparent; border: 0; padding: 2px; } "
-            "QToolButton:!checked { color: #888888; } QToolButton:hover { border-bottom: 1px solid #888888; }").arg(color.name()));
+        const bool dark=color.lightness()>128;
+        setStyleSheet(QStringLiteral(
+            "QToolBar { border: 0; padding: 0; spacing: 5px; background: transparent; }"
+            "QToolButton { color: %1; background: %2; border: 1px solid %3;"
+            " border-radius: 6px; padding: 3px; }"
+            "QToolButton:!checked { color: %4; background: transparent; border: 1px dashed %5; }"
+            "QToolButton:hover, QToolButton:focus { background: %6; border: 1px solid %7; }"
+            "QToolButton:pressed { background: %3; }"
+            "QToolButton:disabled { color: %5; background: transparent; border-color: %5; }")
+            .arg(color.name(), dark?"#293b50":"#e9eff6", dark?"#566c86":"#a8b9cc",
+                 dark?"#a6b6c7":"#728196", dark?"#75879b":"#99a6b5",
+                 dark?"#344e69":"#d9e8f9", dark?"#70bbff":"#006ac1"));
+        for (auto& entry:entries) refresh(entry);
     }
 
 private:
@@ -183,14 +196,35 @@ private:
     QHash<QString,Entry> entries;
     QColor textColor;
 
-    static void refresh(Entry& entry) {
+    void refresh(Entry& entry) {
         const bool visible = entry.allowed && entry.selected;
-        QPixmap swatch(18,10);
+        QPixmap swatch(iconSize()*2);
+        swatch.setDevicePixelRatio(2);
         swatch.fill(Qt::transparent);
         QPainter painter(&swatch);
-        painter.fillRect(0,4,18,2,visible ? entry.color : QColor(Qt::gray));
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(entry.color);
+        painter.drawRoundedRect(QRectF(0,1,4,14),2,2);
+        const QColor foreground=textColor.isValid()?textColor:palette().buttonText().color();
+        const QColor ink=visible ? foreground : QColor(foreground.lightness()>128?"#a6b6c7":"#728196");
+        painter.setPen(QPen(ink,1.3,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        QPainterPath eye;
+        eye.moveTo(9,8);
+        eye.quadTo(16, -2, 23,8);
+        eye.quadTo(16,18,9,8);
+        painter.drawPath(eye);
+        if (visible) {
+            painter.setBrush(ink);
+            painter.drawEllipse(QPointF(16,8),1.5,1.5);
+        } else {
+            painter.drawLine(10,2,22,14);
+        }
         painter.end();
         entry.action->setIcon(QIcon(swatch));
+        entry.action->setToolTip((!entry.allowed ? LineChart::tr("%1 暂不可用") :
+            visible ? LineChart::tr("隐藏 %1") : LineChart::tr("显示 %1")).arg(entry.name));
         entry.action->setEnabled(entry.allowed);
         entry.action->setChecked(visible);
     }
@@ -488,7 +522,7 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const double gap=6+stroke/2,nameGap=6;
     const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
-    const int legendHeight=legend ? legend->fontMetrics().height()+10 : 0;
+    const int legendHeight=legend ? std::max(legend->fontMetrics().height(),legend->iconSize().height())+12 : 0;
     const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
