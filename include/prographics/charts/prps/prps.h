@@ -106,7 +106,7 @@ namespace ProGraphics {
     /**
      * @brief 启用按视口宽高比取景的 PRPS 布局，默认关闭。
      *
-     * 宽窗口延长相位轴，幅值和序列轴等比缩放。调整窗口时保留旋转与缩放，
+     * 相位轴随窗口延长，幅值刻度贴合后墙左边，周期刻度沿右侧底边排列。保留手动旋转与缩放，
      * 关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
      */
     void setAdaptiveLayoutEnabled(bool enabled);
@@ -348,8 +348,10 @@ namespace ProGraphics {
 
     ChartMatrices chartMatrices() const;
     void adjustCameraForDisplayMode(int w, int h, bool reset) override;
-    void layoutAxisNames(AxisName::Config &names) const override;
-    void layoutAxisTicks(AxisTicks::Config &ticks) const override;
+    bool usesFrontAxes() const override { return isAdaptiveLayoutEnabled(); }
+    void layoutGrid(Grid::Config &grid) const override;
+    void collectCoordinateLabels(QPainter& painter, const ChartMatrices& matrices,
+                                 QVector<TextRenderer::ScreenLabel>& labels) const override;
 
     void showEvent(QShowEvent *event) override;
 
@@ -376,6 +378,8 @@ namespace ProGraphics {
     };
 
     struct AdaptiveLayout;
+    ChartMatrices eventMatrices(ChartMatrices matrices) const;
+    QVector<AxisTicks::Tick> layoutTicks(char axis, bool withText) const;
 
     // ==================== 成员变量 ====================
 
@@ -427,6 +431,7 @@ namespace ProGraphics {
 
     void processCycle(const std::vector<float> &cycleData);
 
+    void paintChartData(const ChartMatrices &matrices);
     void paintStaticEvents(const ChartMatrices &matrices);
     void layoutStaticOverlay();
     bool rejectStaticConfiguration(const char* method) const;

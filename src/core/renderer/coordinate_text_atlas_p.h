@@ -18,7 +18,9 @@ public:
         int widest=1;
         for(qsizetype i=0;i<labels.size();++i) {
             if(labels[i].text.isEmpty()) continue;
-            const QRectF ink=QRectF(labels[i].bounds).translated(labels[i].baseline).adjusted(-2,-2,2,2);
+            QRectF ink=labels[i].inkBounds().adjusted(-2,-2,2,2);
+            const auto& tick=labels[i].tick;
+            if(!tick.isNull()) ink |= QRectF(tick.p1(),tick.p2()).normalized().adjusted(-1,-1,1,1);
             const QRect target=QRectF(ink.topLeft()*dpr,ink.size()*dpr).toAlignedRect().intersected(QRect(QPoint(),framePixels));
             if(target.isEmpty()) continue;
             if(target.width()>maxTextureSize || target.height()>maxTextureSize) return false;
@@ -61,10 +63,9 @@ public:
             const QPointF shift=QPointF(source.topLeft()-quad.targetPixels.topLeft())/dpr;
             painter.save();
             painter.setClipRect(QRectF(QPointF(source.topLeft())/dpr,QSizeF(source.size())/dpr));
-            painter.setFont(label.font); painter.setPen(label.color);
             // 以整数设备像素平移，保留原始基线的小数部分，避免 150% DPI 的字形相位变化。
             painter.translate(shift);
-            painter.drawText(label.baseline,label.text);
+            label.draw(painter);
             painter.restore();
         }
         return true;

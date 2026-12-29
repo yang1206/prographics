@@ -1,11 +1,19 @@
 ﻿#define GL_SILENCE_DEPRECATION
 #include "prographics/core/graphics/primitive2d.h"
+#include "core/renderer/line_width_p.h"
 #include <QDebug>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 
 namespace ProGraphics {
+  // 网格常有大量 1 像素线段，只有首次绘制宽线时才向驱动查询上限。
+  static float supportedLineWidth(float requested, float &maximum) {
+    if (!(requested > 1.0f)) return 1.0f;
+    if (maximum == 0.0f) maximum = currentLineWidthRange()[1];
+    return std::min(requested, maximum);
+  }
+
   QOpenGLBuffer *VertexBufferPool::acquire() {
     if (m_availableBuffers.empty()) {
       // 扩展缓冲池
@@ -439,7 +447,13 @@ namespace ProGraphics {
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_separateAlphaBlend) {
+      // Qt 的帧缓冲保存预乘 alpha；透明面叠在不透明背景上时仍应不透明。
+      QOpenGLContext::currentContext()->functions()->glBlendFuncSeparate(
+          GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
 
     Primitive2D::s_shaderProgram->bind();
     Primitive2D::s_shaderProgram->setUniformValue("projection", projection);
@@ -473,7 +487,7 @@ namespace ProGraphics {
             glLineStipple(factor, pattern);
           }
         }
-        glLineWidth(m_style.lineWidth);
+        glLineWidth(supportedLineWidth(m_style.lineWidth, m_maxLineWidth));
       }
 
       glDrawArrays(item.primitiveType, item.first, item.count);
@@ -541,7 +555,7 @@ namespace ProGraphics {
       updateVertexData();
     }
 
-    glLineWidth(m_style.lineWidth);
+    glLineWidth(supportedLineWidth(m_style.lineWidth, m_maxLineWidth));
 
     s_shaderProgram->bind();
     s_shaderProgram->setUniformValue("projection", projection);

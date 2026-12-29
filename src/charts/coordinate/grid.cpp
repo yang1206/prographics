@@ -281,6 +281,24 @@ namespace ProGraphics {
       return;
     m_batchRenderer->begin();
 
+    // 背景面和网格共用坐标变换、顶点缓冲和批次，先画面再画边。
+    m_batchRenderer->setSeparateAlphaBlend(false);
+    const auto fill = [&](const PlaneConfig& plane, QVector3D u, QVector3D v) {
+      const auto& c = plane.fillColor;
+      if (!plane.visible || c.w() <= 0.0f) return;
+      m_batchRenderer->setSeparateAlphaBlend(true);
+      std::vector<float> vertices;
+      vertices.reserve(6 * 7);
+      for (const auto& p : {QVector3D(), u, u + v, QVector3D(), u + v, v}) {
+        vertices.insert(vertices.end(), {p.x(), p.y(), p.z(), c.x(), c.y(), c.z(), c.w()});
+      }
+      m_batchRenderer->add(vertices, 6, GL_TRIANGLES);
+    };
+    const QVector3D x(m_config.size, 0, 0), y(0, m_config.size, 0), z(0, 0, m_config.size);
+    fill(m_config.xy, x, y);
+    fill(m_config.yz, y, z);
+    fill(m_config.xz, x, z);
+
     // 添加所有可见的网格线到批处理中
     for (const auto &line: m_xyGridLines) {
       if (line->isVisible()) {

@@ -125,6 +125,7 @@ namespace ProGraphics {
      */
     void draw(const QMatrix4x4 &projection, const QMatrix4x4 &view);
 
+    void setSeparateAlphaBlend(bool enabled) { m_separateAlphaBlend = enabled; }
     void setStyle(const Primitive2DStyle &style) { m_style = style; }
     const Primitive2DStyle &style() const { return m_style; }
 
@@ -146,6 +147,8 @@ namespace ProGraphics {
     QOpenGLBuffer m_batchVBO;
     QOpenGLVertexArrayObject m_batchVAO;
     Primitive2DStyle m_style;
+    float m_maxLineWidth = 0.0f;
+    bool m_separateAlphaBlend = false;
   };
 
 
@@ -419,6 +422,7 @@ namespace ProGraphics {
   private:
     QVector3D m_start;
     QVector3D m_end;
+    float m_maxLineWidth = 0.0f;
     std::vector<QVector3D> m_points;
     QOpenGLBuffer m_ibo{QOpenGLBuffer::IndexBuffer};
   };

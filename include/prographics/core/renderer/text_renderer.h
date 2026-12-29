@@ -1,7 +1,9 @@
 ﻿#pragma once
 
+#include <QLineF>
 #include <QMatrix4x4>
 #include <QPainter>
+#include <QPainterPath>
 #include <vector>
 
 namespace ProGraphics {
@@ -86,6 +88,39 @@ class TextRenderer {
         QColor color;
         QPointF baseline;
         QRect bounds;
+        qreal rotation = 0;
+        QLineF tick; ///< 可选的短刻度线，端点为屏幕逻辑坐标。
+        QColor halo; ///< 与数据重叠的字形可指定描边色，默认不描边。
+
+        QRectF inkBounds() const {
+            if (rotation == 0) return QRectF(bounds).translated(baseline);
+            return QTransform().rotate(rotation).mapRect(QRectF(bounds)).translated(baseline);
+        }
+
+        void draw(QPainter& painter) const {
+            painter.setFont(font);
+            if (!tick.isNull()) {
+                QPen pen(color);
+                pen.setCosmetic(true);
+                painter.setPen(pen);
+                painter.drawLine(tick);
+            }
+            QPointF position = baseline;
+            if (rotation != 0) {
+                painter.save();
+                painter.translate(baseline);
+                painter.rotate(rotation);
+                position = {};
+            }
+            if (halo.isValid()) {
+                QPainterPath glyphs;
+                glyphs.addText(position, font, text);
+                painter.strokePath(glyphs, QPen(halo, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            }
+            painter.setPen(color);
+            painter.drawText(position, text);
+            if (rotation != 0) painter.restore();
+        }
     };
 
     /// 按实际字形外框对齐逻辑像素锚点，返回可直接交给 drawText 的基线；不改变原有世界坐标标签的排版。

@@ -36,6 +36,7 @@ namespace ProGraphics {
       bool zAxisVisible; ///< Z轴是否可见
       float zAxisThickness; ///< Z轴线条粗细
       QVector4D zAxisColor; ///< Z轴颜色（默认蓝色）
+      bool frontEdges = false; ///< X 置于前沿，Z 置于右侧底边。Y 始终贴合 XY 平面的左边缘。
 
       // 构造函数
       Config();

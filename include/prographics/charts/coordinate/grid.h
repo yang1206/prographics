@@ -30,6 +30,7 @@ namespace ProGraphics {
       QVector4D minorColor;
       SineWaveConfig sineWave;
       std::optional<QVector<float>> positions1, positions2;
+      QVector4D fillColor{}; ///< 透明时不生成背景面。
 
       // 构造函数
       PlaneConfig();

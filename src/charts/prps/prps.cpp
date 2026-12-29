@@ -76,10 +76,11 @@ struct PRPSChart::AdaptiveLayout {
 
     Camera previousCamera;
     bool previousViewNeedsUpdate = false;
+    bool previousAxisEnabled = false;
+    bool previousSequenceAxis = false;
+    float yaw = 0, pitch = 0, depth = 1;
     QMatrix4x4 initialView;
     QMatrix4x4 model;
-    float phaseStretch = 1.0f;
-    float unitsPerPixel = 0.0f;
 };
 
 PRPSChart::PRPSChart(QWidget* parent) : Coordinate3D(parent) {
@@ -120,18 +121,26 @@ PRPSChart::~PRPSChart() {
 void PRPSChart::setAdaptiveLayoutEnabled(bool enabled) {
     if (enabled == isAdaptiveLayoutEnabled()) return;
 
+    auto axes = config();
+    auto& realtime = m_realtimeCoordinateConfig ? *m_realtimeCoordinateConfig : axes;
     if (enabled) {
         m_adaptiveLayout = std::make_unique<AdaptiveLayout>(viewCamera());
+        m_adaptiveLayout->previousAxisEnabled = realtime.axis.enabled;
+        m_adaptiveLayout->previousSequenceAxis = realtime.axis.z.visible;
+        // 幅值轴贴合后墙，侧面沿用调用方配置，默认保持敞开。
+        realtime.axis.enabled = true;
+        realtime.axis.z.visible = true;
+        setConfig(axes);
         resetCameraToOptimalView();
     } else {
         const bool refreshView = m_adaptiveLayout->previousViewNeedsUpdate;
+        realtime.axis.enabled = m_adaptiveLayout->previousAxisEnabled;
+        realtime.axis.z.visible = m_adaptiveLayout->previousSequenceAxis;
         viewCamera() = m_adaptiveLayout->previousCamera;
         m_adaptiveLayout.reset();
         // 仅在视口或显示设置有变化时重新取景，避免 BestFit 覆盖原来的手动缩放。
         if (refreshView) Coordinate3D::adjustCameraForDisplayMode(width(), height(), false);
-        updateNameSystem();
-        updateTickSystem();
-        update();
+        setConfig(axes);
     }
 }
 
@@ -145,34 +154,51 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     auto& camera = viewCamera();
     constexpr float half = PRPSConstants::GL_AXIS_LENGTH / 2.0f;
     const QVector3D center(half, half, half);
+    if (!reset) layout.previousViewNeedsUpdate = true;
     if (reset) {
         camera.setPivotPoint(center);
-        camera.setOrbitYaw(72.0f);
-        camera.setOrbitPitch(17.0f);
         camera.setOrbitRadius(30.0f);
-        camera.setFov(20.0f);
-        layout.initialView = camera.getViewMatrix();
-    } else {
-        layout.previousViewNeedsUpdate = true;
+    }
+    const float aspect = w > 0 && h > 0 ? static_cast<float>(w) / h : 1.0f;
+    if (reset || (camera.getOrbitYaw() == layout.yaw && camera.getOrbitPitch() == layout.pitch)) {
+        // 宽窗口降低相位轴倾角，等比例补偿周期轴投影。用户手动旋转后保持原方位。
+        const float wide = std::sqrt(std::max(1.0f, aspect / 1.8f));
+        const float angle = std::clamp(9.0f * aspect - 2.0f, 13.0f, 21.0f);
+        layout.yaw = 90.0f - angle / wide;
+        layout.pitch = 16.5f / wide;
+        layout.depth = 1.72f * wide;
+        camera.setOrbitYaw(layout.yaw);
+        camera.setOrbitPitch(layout.pitch);
+        camera.setFov(4.0f / (wide * wide));
+        auto reference = camera;
+        reference.setPivotPoint(center);
+        reference.setOrbitRadius(30.0f);
+        layout.initialView = reference.getViewMatrix();
     }
     if (w <= 0 || h <= 0) return;
-
-    const float aspect = static_cast<float>(w) / h;
     camera.setAspectRatio(aspect);
     const auto projection = camera.getProjectionMatrix();
-    // 只延长局部 X 轴，不修改投影比例。为两侧和上下的标签预留逻辑像素。
-    layout.phaseStretch = std::max(1.0f, 1.2f * aspect - 0.2f);
-    const float xLimit = std::clamp(1.0f - 112.0f / w, 0.50f, 0.94f);
-    const float yLimit = std::clamp(1.0f - 60.0f / h, 0.55f, 0.90f);
+    const float xLimit = std::clamp(1.0f - 82.0f / w, 0.54f, 0.96f);
+    const float yLimit = std::clamp(1.0f - 56.0f / h, 0.56f, 0.94f);
+    // 用初始相机的投影基向量解出能填满可用矩形的相位轴长度。
+    const float depth = layout.depth;
+    const auto xAxis = layout.initialView.mapVector({1, 0, 0});
+    const auto yAxis = layout.initialView.mapVector({0, 1, 0});
+    const auto zAxis = layout.initialView.mapVector({0, 0, depth});
+    const float ratio = aspect * xLimit / yLimit;
+    const float phaseWidth = ratio * (std::abs(yAxis.y()) + std::abs(zAxis.y())) - std::abs(zAxis.x());
+    const float projected = std::abs(xAxis.x()) - ratio * std::abs(xAxis.y());
+    const float phaseStretch = std::clamp(phaseWidth / std::max(0.1f, projected),
+                                          1.0f, std::max(1.0f, 2.2f * ratio));
 
     // 以初始视角取景，避免 resize 抵消用户对当前相机的旋转、平移和缩放。
     // 透视除法的分母是 distance - scale * v.z()，八个角都要满足 X/Y 可见范围。
-    const float distance = -(layout.initialView * center).z();
+    const float distance = -layout.initialView.map(center).z();
     float required = 0.0f;
     for (float x : {-half, half}) {
         for (float y : {-half, half}) {
             for (float z : {-half, half}) {
-                const auto v = layout.initialView.mapVector({x * layout.phaseStretch, y, z});
+                const auto v = layout.initialView.mapVector({x * phaseStretch, y, z * depth});
                 const float dx = std::abs(v.x()) * projection(0, 0) / xLimit;
                 const float dy = std::abs(v.y()) * projection(1, 1) / yLimit;
                 required = std::max(required, v.z() + std::max(dx, dy));
@@ -182,43 +208,23 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     const float scale = distance / required;
     layout.model.setToIdentity();
     layout.model.translate(center);
-    layout.model.scale(layout.phaseStretch * scale, scale, scale);
+    layout.model.scale(phaseStretch * scale, scale, depth * scale);
     layout.model.translate(-center);
-
-    layout.unitsPerPixel = 2.0f * distance / (h * projection(1, 1) * scale);
-    updateNameSystem();
-    updateTickSystem();
-}
-
-void PRPSChart::layoutAxisTicks(AxisTicks::Config& ticks) const {
-    if (!m_adaptiveLayout) return;
-    if (!config().ticks.enabled) {
-        ticks.x.visible = ticks.y.visible = ticks.z.visible = false;
-        return;
-    }
-    const float pixel = m_adaptiveLayout->unitsPerPixel * ticks.size / PRPSConstants::GL_AXIS_LENGTH;
-    const float xPixel = pixel / m_adaptiveLayout->phaseStretch;
-    ticks.x.offset = {0.0f, -15.0f * pixel, 0.0f};
-    ticks.y.offset = {-9.0f * xPixel, 0.0f, 0.0f};
-    ticks.z.offset = {-20.0f * xPixel, -23.0f * pixel, 0.0f};
-    ticks.z.alignment = Qt::AlignRight | Qt::AlignVCenter;
-}
-
-void PRPSChart::layoutAxisNames(AxisName::Config& names) const {
-    if (!m_adaptiveLayout) return;
-    const float pixel = m_adaptiveLayout->unitsPerPixel * names.size / PRPSConstants::GL_AXIS_LENGTH;
-    const float xPixel = pixel / m_adaptiveLayout->phaseStretch;
-    names.x.gap = 0.0f;
-    names.x.offset = names.x.location == AxisName::Location::End
-        ? QVector3D(40.0f * xPixel, 0.0f, 0.0f) : QVector3D(0.0f, -32.0f * pixel, 0.0f);
-    names.y.offset = {0.0f, 24.0f * pixel, 0.0f};
-    names.z.offset = {-72.0f * xPixel, 0.0f, 0.0f};
 }
 
 Coordinate3D::ChartMatrices PRPSChart::chartMatrices() const {
     const auto& current = viewCamera();
     ChartMatrices matrices{current.getProjectionMatrix(), current.getViewMatrix()};
     if (m_adaptiveLayout) matrices.view *= m_adaptiveLayout->model;
+    return matrices;
+}
+
+Coordinate3D::ChartMatrices PRPSChart::eventMatrices(ChartMatrices matrices) const {
+    // 实时周期从前沿向后移动，静态序列也从前沿开始。快照顺序及源 ID 不变。
+    if (m_adaptiveLayout) {
+        matrices.view.translate(0, 0, PRPSConstants::GL_AXIS_LENGTH);
+        matrices.view.scale(1, 1, -1);
+    }
     return matrices;
 }
 
@@ -297,18 +303,26 @@ void PRPSChart::initializeGLObjects() {
 
 void PRPSChart::paintGLObjects() {
     const auto matrices = chartMatrices();
-    // 坐标系可自定义边长，PRPS 实例和参考线始终使用 GL_AXIS_LENGTH 的局部坐标。
-    if (m_adaptiveLayout && config().size > 0.0f && config().size != PRPSConstants::GL_AXIS_LENGTH) {
-        auto axes = matrices;
-        axes.view.scale(PRPSConstants::GL_AXIS_LENGTH / config().size);
-        paintCoordinates(axes, true);
-    } else {
-        paintCoordinates(matrices, isAdaptiveLayoutEnabled());
+    if (!m_adaptiveLayout) {
+        paintCoordinates(matrices);
+        paintChartData(matrices);
+        return;
     }
 
+    // 后墙左边的幅值刻度可能与前排脉冲重叠，文字最后合成，网格仍留在数据后面。
+    auto axes = matrices;
+    if (config().size > 0.0f && config().size != PRPSConstants::GL_AXIS_LENGTH)
+        axes.view.scale(PRPSConstants::GL_AXIS_LENGTH / config().size);
+    paintCoordinateGeometry(axes);
+    glDisable(GL_DEPTH_TEST);
+    paintChartData(matrices);
+    paintCoordinateText(axes, true);
+}
+
+void PRPSChart::paintChartData(const ChartMatrices& matrices) {
     const bool drawPlaneLines = renderOptions().referenceLines && hasVisiblePhaseAmplitudePlaneLines();
     if (m_dataMode == ChartDataMode::StaticSnapshot) {
-        paintStaticEvents(matrices);
+        paintStaticEvents(eventMatrices(matrices));
         if (drawPlaneLines) paintPhaseAmplitudePlaneLines(matrices);
         return;
     }
@@ -925,7 +939,7 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
 std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, double tolerance) const {
     if (m_dataMode != ChartDataMode::StaticSnapshot || !m_staticEvents || m_staticEventsFailed ||
         !renderOptions().data || !std::isfinite(tolerance) || tolerance < 0.0 || !rect().contains(pos.toPoint())) return {};
-    const auto matrices = chartMatrices();
+    const auto matrices = eventMatrices(chartMatrices());
     const QMatrix4x4 matrix = matrices.projection * matrices.view;
     double bestDistance = tolerance * tolerance;
     double bestDepth = std::numeric_limits<double>::infinity();

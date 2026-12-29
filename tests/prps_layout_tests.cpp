@@ -20,6 +20,16 @@ public:
 
     using PRPSChart::chartMatrices;
 
+    QStringList texts() const {
+        QImage target(size(), QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&target);
+        QVector<ProGraphics::TextRenderer::ScreenLabel> labels;
+        collectCoordinateLabels(painter, chartMatrices(), labels);
+        QStringList result;
+        for (const auto& label : labels) result.append(label.text);
+        return result;
+    }
+
     void rotateAndZoom() {
         viewCamera().orbit(50.0f, -30.0f);
         viewCamera().zoom(2.0f);
@@ -27,19 +37,38 @@ public:
 
     QPointF project(const QVector3D& point) const {
         const auto m = chartMatrices();
-        const auto ndc = m.projection * m.view * point;
+        const auto ndc = (m.projection * m.view).map(point);
         return {(1.0 + ndc.x()) * width() / 2, (1.0 - ndc.y()) * height() / 2};
     }
 
-    void checkTickSpacing() const {
-        ProGraphics::AxisTicks::Config ticks;
-        ticks.size = config().size;
-        layoutAxisTicks(ticks);
-        const QVector3D phase(3, 0, 6), amplitude(0, 3, 0);
-        const double below = project(phase + ticks.x.offset).y() - project(phase).y();
-        const double left = project(amplitude).x() - project(amplitude + ticks.y.offset).x();
-        CHECK(below > 10 && below < 20);
-        CHECK(left > 4 && left < 12);
+    void checkLabels() const {
+        QImage target(size(), QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&target);
+        QVector<ProGraphics::TextRenderer::ScreenLabel> labels;
+        collectCoordinateLabels(painter, chartMatrices(), labels);
+        bool phase = false, amplitude = false, cycle = false;
+        for (const auto& label : labels) {
+            const auto bounds = label.inkBounds();
+            if (label.text == QStringLiteral("180°")) {
+                phase = true;
+                CHECK(QLineF(label.tick.p1(), project({3, 0, 6})).length() < 0.01);
+                CHECK(label.tick.dy() > 0);
+                const double below = bounds.top() - project({3, 0, 6}).y();
+                CHECK(below > 3 && below < 12);
+            } else if (label.text == QStringLiteral("-70")) {
+                amplitude = true;
+                CHECK(QLineF(label.tick.p1(), project({0, 0, 0})).length() < 0.01);
+                CHECK(label.tick.dx() < 0);
+                const double left = project({0, 0, 0}).x() - bounds.right();
+                CHECK(left > 4 && left < 12);
+            } else if (label.text == QStringLiteral("60")) {
+                cycle = true;
+                CHECK(QLineF(label.tick.p1(), project({6, 0, 0})).length() < 0.01);
+                CHECK(label.tick.dx() > 0);
+                CHECK(bounds.center().x() > project({6, 0, 0}).x());
+            }
+        }
+        CHECK(phase && amplitude && cycle);
     }
 };
 
@@ -50,9 +79,13 @@ void checkFraming(LayoutProbe& chart) {
     const float xScale = m.view.mapVector({1, 0, 0}).length();
     const float yScale = m.view.mapVector({0, 1, 0}).length();
     const float zScale = m.view.mapVector({0, 0, 1}).length();
-    CHECK(std::abs(yScale - zScale) < 1e-5f);
-    CHECK(aspect > 1.0f ? xScale > yScale : std::abs(xScale - yScale) < 1e-5f);
-    chart.checkTickSpacing();
+    CHECK(zScale > yScale);
+    CHECK(xScale >= yScale - 1e-5f);
+    const auto front = chart.project({6, 0, 6});
+    const auto back = chart.project({6, 0, 0});
+    const double height = front.y() - chart.project({6, 6, 6}).y();
+    CHECK(back.x() - front.x() > 0.25 * height);
+    CHECK(front.y() - back.y() > 0.42 * height);
     for (float x : {0.0f, 6.0f}) {
         for (float y : {0.0f, 6.0f}) {
             for (float z : {0.0f, 6.0f}) {
@@ -65,15 +98,51 @@ void checkFraming(LayoutProbe& chart) {
 }
 
 void checkPicking(const LayoutProbe& chart) {
-    // Midpoint of the event at 75% phase, 75% height and 25% sequence.
-    const auto hit = chart.pickStaticEvent(chart.project({4.5f, 2.25f, 1.5f}), 0.5);
+    // The minimum sequence is at the front (z=6), so 25% is z=4.5.
+    const auto hit = chart.pickStaticEvent(chart.project({4.5f, 2.25f, 4.5f}), 0.5);
     CHECK(hit && hit->index == 0 && hit->event.sourceEventId == 123);
 }
+
+void checkCustomAxes() {
+    LayoutProbe chart;
+    chart.setViewport(1000, 550);
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.config().axis.enabled && !chart.config().grid.yz.visible);
+    chart.setTicksRange('z', 0, 72, 12);
+    chart.setTicksFormatter('z', [](float v) { return QString("t%1").arg(v); });
+    CHECK(chart.texts().contains("t72"));
+    chart.setAxisVisible('z', false);
+    CHECK(!chart.texts().contains("t72"));
+    chart.setAxisVisible('z', true);
+    ProGraphics::PRPSEventSequenceData data;
+    data.sequence = {1e12, 1e12 + 50, "N", ""};
+    data.events.push_back({0, -52, 1e12 + 35, 5});
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+    CHECK(!chart.config().grid.yz.visible);
+    const auto text = chart.texts();
+    CHECK(text.contains("1000000000050") && text.contains("1000000000010"));
+    CHECK(!text.contains("t72"));
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.config().axis.z.visible);
+    chart.useRealtimeData();
+    CHECK(!chart.config().axis.enabled);
+    CHECK(!chart.config().axis.z.visible);
+    CHECK(!chart.config().grid.yz.visible);
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.texts().contains("t72"));
+    chart.setGridVisible("yz", true);
+    chart.setAdaptiveLayoutEnabled(false);
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.config().grid.yz.visible);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    checkCustomAxes();
     LayoutProbe chart;
+    chart.setFixedRange(-70, 0);
     chart.setViewport(320, 640);
     CHECK(!chart.isAdaptiveLayoutEnabled());
     const auto original = chart.camera();
@@ -82,6 +151,8 @@ int main(int argc, char** argv) {
     chart.setAdaptiveLayoutEnabled(true);
     CHECK(chart.isAdaptiveLayoutEnabled());
     checkFraming(chart);
+    chart.setViewport(762, 326);
+    chart.checkLabels();
     double lastWidth = 0;
     for (int width : {300, 600, 900, 1500}) {
         chart.setViewport(width, 300);

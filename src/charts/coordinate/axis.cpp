@@ -76,9 +76,10 @@ namespace ProGraphics {
     if (!m_xAxis || !m_yAxis || !m_zAxis)
       return;
 
+    const float edge = m_config.frontEdges ? m_config.length : 0.0f;
     // X轴
     {
-      m_xAxis->setPoints(QVector3D(0, 0, 0), QVector3D(m_config.length, 0, 0));
+      m_xAxis->setPoints(QVector3D(0, 0, edge), QVector3D(m_config.length, 0, edge));
       m_xAxis->setColor(m_config.xAxisColor);
 
       Primitive2DStyle style;
@@ -100,7 +101,7 @@ namespace ProGraphics {
 
     // Z轴
     {
-      m_zAxis->setPoints(QVector3D(0, 0, 0), QVector3D(0, 0, m_config.length));
+      m_zAxis->setPoints(QVector3D(edge, 0, 0), QVector3D(edge, 0, m_config.length));
       m_zAxis->setColor(m_config.zAxisColor);
 
       Primitive2DStyle style;

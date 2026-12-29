@@ -1,6 +1,7 @@
 #include "offline_demo.h"
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
+#include "prps_cycle_data.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -11,6 +12,7 @@
 #include <QThread>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 using namespace ProGraphics;
 
@@ -26,7 +28,11 @@ QWidget* createOfflineDemo() {
     eventCount->setSingleStep(1000);
     auto* regenerate = new QPushButton(QStringLiteral("生成数据"), window);
     auto* clear = new QPushButton(QStringLiteral("清空快照"), window);
-    controls->addWidget(new QLabel(QStringLiteral("事件数量"), window));
+    auto* sample = new QComboBox(window);
+    sample->addItems({QStringLiteral("50 周期示例"), QStringLiteral("逐事件序列")});
+    controls->addWidget(sample);
+    auto* countLabel = new QLabel(QStringLiteral("事件数量"), window);
+    controls->addWidget(countLabel);
     controls->addWidget(eventCount);
     controls->addWidget(regenerate);
     controls->addWidget(clear);
@@ -34,10 +40,19 @@ QWidget* createOfflineDemo() {
     auto* charts = new QTabWidget(window);
     auto* prpd = new PRPDChart(charts);
     auto* prps = new PRPSChart(charts);
+    prps->setBackgroundColor(Qt::white);
+    TextRenderer::TextStyle style;
+    style.fontFamily = window->font().family();
+    style.color = QColor("#48596e");
+    for (char axis : {'x', 'y', 'z'}) {
+        prps->setAxisNameStyle(axis, style);
+        prps->setTicksStyle(axis, style);
+        prps->setAxisAndGridColor(axis, style.color, QColor("#bdcad8"), QColor("#dce4ec"));
+    }
     prps->setAdaptiveLayoutEnabled(true);
     auto* adaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"), window);
     adaptiveLayoutCheck->setChecked(prps->isAdaptiveLayoutEnabled());
-    adaptiveLayoutCheck->setToolTip(QStringLiteral("调整窗口宽度，观察相位轴的变化。取消勾选可对比同一批事件的原布局。"));
+    adaptiveLayoutCheck->setToolTip(QStringLiteral("调整窗口或拖动旋转，观察相位、幅值和右侧序列轴。取消勾选可对比原布局。"));
     controls->addWidget(adaptiveLayoutCheck);
     QObject::connect(adaptiveLayoutCheck, &QCheckBox::toggled, prps, &PRPSChart::setAdaptiveLayoutEnabled);
     auto* tooltipCheck = new QCheckBox(QStringLiteral("悬浮提示"), window);
@@ -109,12 +124,16 @@ QWidget* createOfflineDemo() {
     auto generation = std::make_shared<unsigned>(0);
     auto load = [=] {
         const int count = eventCount->value();
+        const bool cycles = sample->currentIndex() == 0;
+        sample->setEnabled(false);
+        countLabel->setVisible(!cycles);
+        eventCount->setVisible(!cycles);
         const unsigned requested = ++*generation;
         regenerate->setEnabled(false);
         eventCount->setEnabled(false);
         status->setText(QStringLiteral("正在后台准备快照…"));
         auto result = std::make_shared<Result>();
-        auto* worker = QThread::create([result, count] {
+        auto* worker = QThread::create([result, count, cycles] {
             constexpr std::size_t phaseBins = PRPDConstants::PHASE_POINTS;
             constexpr std::size_t amplitudeBins = PRPDConstants::AMPLITUDE_BINS;
             PRPDHistogramData histogram;
@@ -124,34 +143,43 @@ QWidget* createOfflineDemo() {
             for (std::size_t i = 0; i <= amplitudeBins; ++i) histogram.amplitudeEdges.push_back(-70.0 + 70.0 * i / amplitudeBins);
             histogram.counts.resize(phaseBins * amplitudeBins);
             PRPSEventSequenceData sequence;
-            sequence.sequence = {0.0, static_cast<double>(std::max(1, count - 1)), QStringLiteral("事件序号"), {}};
-            sequence.events.reserve(static_cast<std::size_t>(count));
-            for (std::uint64_t i = 0; i < static_cast<std::uint64_t>(count); ++i) {
-                const auto phaseTenths = (i * 137) % 3600;
-                const double phase = static_cast<double>(phaseTenths) / 10.0;
-                const double amplitude = -65.0 + static_cast<double>((i * 19) % 60);
-                sequence.events.push_back({phase, amplitude, static_cast<double>(i), 10000 + i});
-                const auto p = static_cast<std::size_t>(phaseTenths * phaseBins / 3600);
-                const auto a = static_cast<std::size_t>((amplitude + 70.0) / 70.0 * amplitudeBins);
+            if (cycles) {
+                sequence = Demo::cycleExample();
+            } else {
+                sequence.sequence = {0.0, static_cast<double>(std::max(1, count - 1)), QStringLiteral("事件序号"), {}};
+                sequence.events.reserve(static_cast<std::size_t>(count));
+                for (std::uint64_t i = 0; i < static_cast<std::uint64_t>(count); ++i) {
+                    const double phase = static_cast<double>((i * 137) % 3600) / 10.0;
+                    const double amplitude = -65.0 + static_cast<double>((i * 19) % 60);
+                    sequence.events.push_back({phase, amplitude, static_cast<double>(i), 10000 + i});
+                }
+            }
+            for (const auto& event : sequence.events) {
+                // 两组示例的相位都能精确到 0.1°。先恢复整数，避免把 37.8° 等边界值分到前一格。
+                const auto phaseTenths = static_cast<std::size_t>(std::lround(event.phase * 10));
+                const auto p = phaseTenths * phaseBins / 3600;
+                const auto a = static_cast<std::size_t>((event.amplitude + 70.0) / 70.0 * amplitudeBins);
                 ++histogram.counts[p * amplitudeBins + a];
             }
             result->histogram = PRPDHistogramSnapshot::prepare(std::move(histogram), {}, &result->error);
             if (result->histogram) result->events = PRPSEventSnapshot::prepare(std::move(sequence), &result->error);
         });
         QObject::connect(worker, &QThread::finished, window, [=] {
+            sample->setEnabled(true);
             regenerate->setEnabled(true);
             eventCount->setEnabled(true);
             if (requested != *generation) return; // 后发请求或清空使旧结果失效
             if (!result->histogram || !result->events) { status->setText(result->error); return; }
             prpd->setStaticHistogram(result->histogram);
             prps->setStaticEvents(result->events);
-            status->setText(QStringLiteral("%1×%2 原始网格；%3 条事件；PRPD 与 PRPS 使用同一批演示数据。单击 PRPS 竖线查看源 ID。")
-                .arg(PRPDConstants::PHASE_POINTS).arg(PRPDConstants::AMPLITUDE_BINS).arg(count));
+            status->setText(QStringLiteral("PRPD 和 PRPS 共用 %1 条合成数据。单击 PRPS 竖线查看源 ID。")
+                .arg(result->events->data().events.size()));
         }, Qt::QueuedConnection);
         QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
         worker->start();
     };
     QObject::connect(regenerate, &QPushButton::clicked, window, load);
+    QObject::connect(sample, &QComboBox::currentIndexChanged, window, load);
     QObject::connect(clear, &QPushButton::clicked, window, [=] {
         ++*generation;
         prpd->clearStaticHistogram(); prps->clearStaticEvents();

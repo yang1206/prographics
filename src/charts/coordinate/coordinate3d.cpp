@@ -17,15 +17,20 @@ namespace ProGraphics {
       qsizetype count = 0;
       for (qsizetype i = 0; i < labels.size(); ++i) {
         auto &label = labels[i];
-        QRectF ink = QRectF(label.bounds).translated(label.baseline);
+        QRectF ink = label.inkBounds();
         if (ink.isEmpty() || ink.width() > area.width() || ink.height() > area.height()) continue;
         const QPointF pos(qBound(area.left(), ink.left(), area.right() - ink.width()),
                           qBound(area.top(), ink.top(), area.bottom() - ink.height()));
         label.baseline += pos - ink.topLeft();
         ink.moveTopLeft(pos);
-        const QRect bounds = ink.toAlignedRect();
-        if (occupied.intersects(bounds)) continue;
-        occupied += bounds.adjusted(-2, -2, 2, 2);
+        const QRect bounds = label.bounds.adjusted(-1, -1, 1, 1);
+        QTransform transform;
+        transform.translate(label.baseline.x(), label.baseline.y());
+        transform.rotate(label.rotation);
+        const QRegion region = label.rotation == 0 ? QRegion(ink.toAlignedRect().adjusted(-1,-1,1,1))
+                                                  : QRegion(transform.mapToPolygon(bounds));
+        if (occupied.intersects(region)) continue;
+        occupied += region;
         if (count != i) labels[count] = std::move(label);
         ++count;
       }
@@ -159,7 +164,18 @@ void main() {
     paintCoordinates({m_camera.getProjectionMatrix(), m_camera.getViewMatrix()});
   }
 
+  void Coordinate3D::collectCoordinateLabels(QPainter& painter, const ChartMatrices& matrices,
+                                             QVector<TextRenderer::ScreenLabel>& labels) const {
+    if (m_nameSystem) m_nameSystem->collect(painter, matrices.view, matrices.projection, width(), height(), labels);
+    if (m_tickSystem) m_tickSystem->collect(painter, matrices.view, matrices.projection, width(), height(), labels);
+  }
+
   void Coordinate3D::paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap) {
+    paintCoordinateGeometry(matrices);
+    paintCoordinateText(matrices, avoidLabelOverlap);
+  }
+
+  void Coordinate3D::paintCoordinateGeometry(const ChartMatrices &matrices) {
     const auto &projection = matrices.projection;
     const auto &view = matrices.view;
     {
@@ -174,22 +190,26 @@ void main() {
         m_program->setUniformValue("projection", projection);
         m_program->setUniformValue("view", view);
         m_program->setUniformValue("model", QMatrix4x4());
-        if (m_config.axis.enabled) m_axisSystem->render(projection, view);
+        const bool front = usesFrontAxes();
+        if (m_config.axis.enabled && !front) m_axisSystem->render(projection, view);
         if (m_config.grid.enabled) m_gridSystem->render(projection, view);
+        if (m_config.axis.enabled && front) m_axisSystem->render(projection, view);
         m_program->release();
       }
     }
 
+  }
+
+  void Coordinate3D::paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap) {
     if (renderOptions().text) {
       auto timing = measureRenderStage(RenderStage::Text);
       const auto collect = [&](QPainter &painter, QVector<TextRenderer::ScreenLabel> &labels) {
-        if (m_nameSystem) m_nameSystem->collect(painter, view, projection, width(), height(), labels);
-        if (m_tickSystem) m_tickSystem->collect(painter, view, projection, width(), height(), labels);
+        collectCoordinateLabels(painter, matrices, labels);
         if (avoidLabelOverlap) fitLabels(labels, size());
       };
       bool rebuilt = false;
       const bool cached = renderOptions().cachedText && m_textLayer &&
-          m_textLayer->render(*this, view, projection, collect, rebuilt);
+          m_textLayer->render(*this, matrices.view, matrices.projection, collect, rebuilt);
       recordTextCacheState(cached, rebuilt);
       if (!cached) {
         // 缓存不可用时也使用同一份屏幕排版。
@@ -197,11 +217,7 @@ void main() {
         painter.setRenderHint(QPainter::Antialiasing);
         QVector<TextRenderer::ScreenLabel> labels;
         collect(painter, labels);
-        for (const auto &label : labels) {
-          painter.setFont(label.font);
-          painter.setPen(label.color);
-          painter.drawText(label.baseline, label.text);
-        }
+        for (const auto &label : labels) label.draw(painter);
       }
     }
   }
@@ -236,9 +252,17 @@ void main() {
     update();
   }
 
+  void Coordinate3D::setBackgroundColor(QColor color) {
+    if (m_backgroundcolor == color) return;
+    m_backgroundcolor = color;
+    if (usesFrontAxes() && m_textLayer) m_textLayer->invalidate();
+    update();
+  }
+
   void Coordinate3D::setAxisEnabled(bool enabled) {
     m_config.axis.enabled = enabled;
     updateAxisSystem();
+    if (usesFrontAxes() && m_textLayer) m_textLayer->invalidate();
     update();
   }
 
@@ -255,6 +279,8 @@ void main() {
         break;
     }
     updateAxisSystem();
+    updateTickSystem();
+    updateNameSystem();
     update();
   }
 
@@ -409,6 +435,7 @@ void main() {
         break;
     }
     updateTickSystem();
+    if (usesFrontAxes()) updateGridSystem();
     update();
   }
 
@@ -457,6 +484,7 @@ void main() {
         m_config.ticks.z.style = style;
         break;
     }
+    if (usesFrontAxes()) updateAxisSystem();
     updateTickSystem();
     update();
   }
@@ -475,6 +503,7 @@ void main() {
         break;
     }
     updateTickSystem();
+    if (usesFrontAxes()) updateGridSystem();
     update();
   }
 
@@ -629,6 +658,7 @@ void main() {
 
     Axis::Config axisConfig;
     axisConfig.length = m_config.size;
+    axisConfig.frontEdges = usesFrontAxes();
 
     if (m_config.axis.enabled) {
       // X轴配置
@@ -645,6 +675,15 @@ void main() {
       axisConfig.zAxisVisible = m_config.axis.z.visible;
       axisConfig.zAxisColor = m_config.axis.z.color;
       axisConfig.zAxisThickness = m_config.axis.z.thickness;
+      if (axisConfig.frontEdges) {
+        // 普通三维坐标系的默认红绿蓝用于辨认方向，图表前沿默认跟随同轴刻度颜色。
+        const auto useTickColor = [](QVector4D& color, const QVector4D& primary, const QColor& tick) {
+          if (color == primary) color = {tick.redF(), tick.greenF(), tick.blueF(), tick.alphaF()};
+        };
+        useTickColor(axisConfig.xAxisColor, {1, 0, 0, 1}, m_config.ticks.x.style.color);
+        useTickColor(axisConfig.yAxisColor, {0, 1, 0, 1}, m_config.ticks.y.style.color);
+        useTickColor(axisConfig.zAxisColor, {0, 0, 1, 1}, m_config.ticks.z.style.color);
+      }
     } else {
       axisConfig.xAxisVisible = false;
       axisConfig.yAxisVisible = false;
@@ -691,6 +730,7 @@ void main() {
       gridConfig.yz.visible = m_config.grid.enabled && m_config.grid.yz.visible;
     }
 
+    layoutGrid(gridConfig);
     m_gridSystem->setConfig(gridConfig);
   }
 
@@ -698,6 +738,7 @@ void main() {
     if (!m_nameSystem)
       return;
     if (m_textLayer) m_textLayer->invalidate();
+    if (usesFrontAxes()) return; // 在屏幕空间按实际轴线排版。
 
     AxisName::Config nameConfig;
     nameConfig.size = m_config.size;
@@ -725,6 +766,7 @@ void main() {
     if (!m_tickSystem)
       return;
     if (m_textLayer) m_textLayer->invalidate();
+    if (usesFrontAxes()) return;
 
     AxisTicks::Config tickConfig;
     tickConfig.size = m_config.size;

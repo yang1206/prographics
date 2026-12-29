@@ -278,10 +278,7 @@ namespace ProGraphics {
      * @brief 设置背景颜色
      * @param color
      */
-    void setBackgroundColor(QColor color) {
-      m_backgroundcolor = color;
-      update();
-    }
+    void setBackgroundColor(QColor color);
 
     /**
     * @brief 设置3D显示模式
@@ -322,6 +319,9 @@ namespace ProGraphics {
     };
 
     void paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
+    void paintCoordinateGeometry(const ChartMatrices &matrices);
+    void paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
+    const QColor& backgroundColor() const { return m_backgroundcolor; }
     Camera &viewCamera() { return m_camera; }
     const Camera &viewCamera() const { return m_camera; }
     // 视口或显示模式改变时只重新取景，显式重置时才恢复初始视角。
@@ -330,6 +330,10 @@ namespace ProGraphics {
     // 仅调整交给渲染器的副本，保留调用方的原始配置。
     virtual void layoutAxisNames(AxisName::Config &) const {}
     virtual void layoutAxisTicks(AxisTicks::Config &) const {}
+    virtual bool usesFrontAxes() const { return false; }
+    virtual void layoutGrid(Grid::Config &) const {}
+    virtual void collectCoordinateLabels(QPainter& painter, const ChartMatrices& matrices,
+                                         QVector<TextRenderer::ScreenLabel>& labels) const;
     void updateNameSystem();
     void updateTickSystem();
 
