@@ -4,6 +4,8 @@
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QWheelEvent>
 #include <cmath>
 #include <cstdlib>
@@ -171,7 +173,46 @@ void rectangleSelectionAndEvents() {
     CHECK(canceled == 4 && chart.presses == 4 && chart.moves == 3 && chart.releases == 4);
 }
 
+void polygonDraftRendering() {
+    TrackingChart chart;
+    configurePlot(chart);
+    chart.setSelectionMode(Mode::Polygon);
+    auto* overlay = chart.findChild<QWidget*>(Qt::FindDirectChildrenOnly);
+    CHECK(overlay && overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+    const auto render = [&] {
+        QImage image(chart.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        overlay->render(&image, {}, {}, QWidget::RenderFlags{});
+        return image;
+    };
+    const auto empty = render();
+    const QPolygonF points{{200, 500}, {500, 500}, {200, 200}, {500, 200}};
+    press(chart, points.first());
+    for (qsizetype i = 1; i < points.size(); ++i) {
+        move(chart, points[i]);
+        QPainterPath path;
+        path.addPolygon(points.first(i + 1));
+        if (i >= 2) path.closeSubpath();
+        auto expected = empty;
+        QPainter painter(&expected);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(QColor(235, 248, 255), 1.5, Qt::DashLine));
+        painter.setBrush(QColor(104, 197, 255, 54));
+        painter.drawPath(path);
+        painter.end();
+        CHECK(render() == expected);
+    }
+    CHECK(chart.cancelSelection());
+    CHECK(render() == empty);
+    release(chart, points.last());
+    press(chart, points.first());
+    for (int i = 0; i < 2048; ++i) move(chart, points[i % points.size()]);
+    chart.clearSelection();
+    CHECK(render() == empty);
+}
+
 void polygonSelectionAndDegeneracy() {
+    polygonDraftRendering();
     TrackingChart chart;
     configurePlot(chart);
     chart.setSelectionMode(Mode::Polygon);
