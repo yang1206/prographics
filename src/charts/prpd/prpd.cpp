@@ -299,14 +299,19 @@ void PRPDChart::changeFrequency(int phaseIdx, BinIndex binIdx, int delta) {
 }
 
 void PRPDChart::clearFrequencyTable() {
-    for (auto& phaseRow : m_frequencyTable) {
-        std::fill(phaseRow.begin(), phaseRow.end(), 0);
+    // 平均每相位不超过一个非零格时，只清除活动格。密集分布顺序清零。
+    if (m_activeCells.size() <= m_frequencyTable.size()) {
+        constexpr size_t bins = PRPDConstants::AMPLITUDE_BINS;
+        for (const size_t cell : m_activeCells)
+            m_frequencyTable[cell / bins][cell % bins] = 0;
+    } else {
+        for (auto& row : m_frequencyTable) row.fill(0);
     }
     m_maxFrequency = 0;
     m_frequencyCounts.fill(0);
     m_activeCells.clear();
-    m_activeCellPositions.assign(static_cast<size_t>(m_phasePoints) * PRPDConstants::AMPLITUDE_BINS,
-                                 std::numeric_limits<size_t>::max());
+    // 反向索引只在非零格上有效。changeFrequency 在首次入表时写入新位置。
+    m_activeCellPositions.resize(m_frequencyTable.size() * PRPDConstants::AMPLITUDE_BINS);
     m_frequencyTableDirty = false;
     m_pointCoordinatesDirty = true;
     m_colorMaxFrequency = -1;
@@ -776,7 +781,9 @@ void PRPDChart::setPhasePoint(int phasePoint) {
 
     // 先分配成功再切换配置，旧周期不能按新的相位长度读取。
     FrequencyTable frequencyTable(static_cast<size_t>(phasePoint));
+    m_activeCellPositions.reserve(frequencyTable.size() * PRPDConstants::AMPLITUDE_BINS);
     m_frequencyTable.swap(frequencyTable);
+    m_activeCells.clear(); // 新表已值初始化，旧表索引不能用于新相位数。
     m_phasePoints = phasePoint;
     resetData();
 }
