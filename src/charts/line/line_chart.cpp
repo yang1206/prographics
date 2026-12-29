@@ -1170,6 +1170,8 @@ void LineChart::paintGLObjects() {
                                           [&](qsizetype index) { return xAt(s,index); });
             if(!visible.second) continue;
             const auto& c=m_series[i].color;
+            // 当前混合模式下零 alpha 不改变目标像素。仍保留已上传的数据和拾取行为。
+            if (c.alphaF()==0.0f) continue;
             g.program.setUniformValue("color",QVector4D(c.redF(),c.greenF(),c.blueF(),c.alphaF()));
             glDrawArrays(g.spans[i].second==1?GL_POINTS:GL_LINE_STRIP,g.spans[i].first+visible.first,visible.second);
         }
