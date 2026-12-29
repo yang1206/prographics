@@ -86,6 +86,40 @@ static void peakLocations() {
     CHECK((peaks({nan, -40, inf, -20}, 0) == std::vector<Peak>{{1, -40}, {3, -20}}));
 }
 
+static void bucketPeaksMatchScalarScan() {
+    const auto inf = std::numeric_limits<float>::infinity();
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const auto tiny = std::numeric_limits<float>::denorm_min();
+    const auto limit = std::numeric_limits<float>::max();
+    const float values[] = {nan, inf, -inf, -limit, -tiny, -0.0f, 0.0f, tiny, limit, limit, -20, -20};
+    for (const int n : {15, 16, 17, 18, 19, 31, 32, 33, 257, 4099}) {
+        std::vector<float> data(n, nan);
+        CHECK(peaks(data, 1).empty());
+        for (int i = 0; i < n; ++i) data[i] = values[(i * 7 + i / 13) % 12];
+        for (const int count : {1, 2, 3, 7, 13, 15}) {
+            std::vector<Peak> expected;
+            for (int b = 0; b < count; ++b) {
+                const int end = (b + 1) * n / count;
+                int peak = end;
+                for (int i = b * n / count; i < end; ++i)
+                    if (std::isfinite(data[i]) && (peak == end || data[i] > data[peak])) peak = i;
+                if (peak != end) expected.emplace_back(peak, data[peak]);
+            }
+            CHECK(peaks(data, count) == expected);
+        }
+    }
+    std::vector<float> zeros(35, -1);
+    zeros[3] = -0.0f;
+    zeros[4] = zeros[34] = 0.0f;
+    const auto selected = peaks(zeros, 1);
+    CHECK(selected.size() == 1 && selected[0].first == 3 && std::signbit(selected[0].second));
+    if (std::numeric_limits<float>::has_signaling_NaN) {
+        std::vector<float> mixed(32, std::numeric_limits<float>::signaling_NaN());
+        mixed[15] = mixed[16] = -2.0f;
+        CHECK((peaks(mixed, 1) == std::vector<Peak>{{15, -2.0f}}));
+    }
+}
+
 static void resolutionDoesNotShiftPeaks() {
     // 改变降采样数量后，任意位置的孤立峰仍保持原下标，不能移动到桶中心。
     for (const int count : {1, 2, 7, 200, 257}) {
@@ -111,6 +145,7 @@ static void resolutionDoesNotShiftPeaks() {
 int main() {
     cycleEndpoints();
     peakLocations();
+    bucketPeaksMatchScalarScan();
     resolutionDoesNotShiftPeaks();
     std::cout << "Phase regression checks passed\n";
 }
