@@ -10,8 +10,6 @@
 #include <QShowEvent>
 #include <algorithm>
 #include <cmath>
-#include <random>
-#include "prographics/utils/utils.h"
 #include <limits>
 
 namespace ProGraphics {
@@ -239,7 +237,6 @@ void PRPSChart::resetData() {
     doneCurrent();
     m_nextRenderSlot = 0;
     m_rangeWindow.clear();
-    m_lineTransformsDirty = false;
     m_dynamicRange.reset();
     applyCurrentRange(true);
     update();
@@ -330,10 +327,6 @@ void PRPSChart::paintChartData(const ChartMatrices& matrices) {
         if (m_pulseRenderer) m_pulseRenderer->clearEvents();
         m_staticEventsDirty = false;
     }
-    if (m_lineTransformsDirty) {
-        auto timing = measureRenderStage(RenderStage::Data);
-        rebuildLineGroups();
-    }
 
     const bool drawPulses = renderOptions().data && !m_lineGroups.empty();
     if (!drawPulses && !drawPlaneLines) {
@@ -341,38 +334,27 @@ void PRPSChart::paintChartData(const ChartMatrices& matrices) {
     }
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glLineWidth(2.0f);
+    if (m_adaptiveLayout) glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     if (drawPulses) {
         auto timing = measureRenderStage(RenderStage::Data);
-        const int maximumCapacity = (m_displayLineCount > 0 && m_displayLineCount < m_phasePoints)
+        const int capacity = (m_displayLineCount > 0 && m_displayLineCount < m_phasePoints)
             ? m_displayLineCount : m_phasePoints;
-        int requiredCapacity = 0;
-        for (const auto& group : m_lineGroups) {
-            requiredCapacity = std::max(requiredCapacity, static_cast<int>(group->transforms.size()));
-        }
-        if (requiredCapacity > 0) {
-            if (!m_pulseRenderer) m_pulseRenderer = std::make_unique<PRPSRenderer>();
-            const int previousCapacity = m_pulseRenderer->rowCapacity();
-            int capacity = previousCapacity;
-            if (capacity < requiredCapacity || capacity > maximumCapacity) {
-                // 按实际可见竖线数扩容，避免稀疏周期也提交完整相位数的填充实例。
-                capacity = std::min(maximumCapacity,
-                    std::max(requiredCapacity, std::max(1, previousCapacity) * 2));
-            }
-            const bool capacityChanged = previousCapacity != capacity;
-            if (m_pulseRenderer->setRowCapacity(capacity)) {
-                std::array<float, PRPSRenderer::SlotCount> zPositions{};
-                for (const auto& group : m_lineGroups) {
-                    zPositions[group->renderSlot] = group->zPosition;
-                    if (capacityChanged || group->instanceBufferDirty) {
-                        group->instanceBufferDirty = !m_pulseRenderer->uploadRow(group->renderSlot, group->transforms);
-                    }
+        if (!m_pulseRenderer) m_pulseRenderer = std::make_unique<PRPSRenderer>();
+        const bool capacityChanged = capacity != m_pulseRenderer->rowCapacity();
+        if (m_pulseRenderer->setRowCapacity(capacity, m_phasePoints)) {
+            std::array<float, PRPSRenderer::SlotCount> zPositions{};
+            for (auto& group : m_lineGroups) {
+                zPositions[group->renderSlot] = group->zPosition;
+                if (capacityChanged || group->instanceBufferDirty) {
+                    group->instanceBufferDirty = !m_pulseRenderer->uploadRow(group->renderSlot, group->amplitudes);
                 }
-                m_pulseRenderer->draw(matrices.projection, matrices.view, zPositions,
-                                      m_lineGroups.front()->renderSlot, static_cast<int>(m_lineGroups.size()));
             }
+            m_pulseRenderer->draw(matrices.projection, matrices.view, zPositions,
+                                  m_lineGroups.front()->renderSlot, static_cast<int>(m_lineGroups.size()),
+                                  PRPSConstants::GL_AXIS_LENGTH, m_displayMin, m_displayMax,
+                                  isAdaptiveLayoutEnabled(), backgroundColor());
         }
     }
 
@@ -477,8 +459,10 @@ void PRPSChart::addCycleData(const std::vector<float>& cycleData) {
         return;
     }
 
-    m_rangeWindow.append(cycleData);
-    updateRangeFromWindow();
+    if (m_rangeMode != RangeMode::Fixed) {
+        m_rangeWindow.append(cycleData);
+        updateRangeFromWindow();
+    }
     processCycle(cycleData);
     updateAnimationState();
     if (m_paused) {
@@ -489,34 +473,9 @@ void PRPSChart::addCycleData(const std::vector<float>& cycleData) {
 
 void PRPSChart::setDisplayLineCount(int count) {
     if (rejectStaticConfiguration("setDisplayLineCount")) return;
+    if (m_displayLineCount == count) return;
     m_displayLineCount = count;
-    recalculateLineGroups();
-}
-
-void PRPSChart::buildLineTransformsFromCycle(const std::vector<float>& cycleData,
-                                             std::vector<Transform2D>& out) const {
-    out.clear();
-    const int N = static_cast<int>(cycleData.size());
-    if (N == 0 || N != m_phasePoints) {
-        return;
-    }
-
-    auto pushLine = [&](size_t sampleIndex, float amplitudeSample) {
-        const double phase = CyclePhase::samplePhase(sampleIndex, cycleData.size(), m_phaseMin, m_phaseMax);
-        const float glX = mapPhaseToGL(phase);
-        const float glY = mapAmplitudeToGL(amplitudeSample);
-        if (glY <= 0.0f) {
-            return;
-        }
-        Transform2D transform;
-        transform.position = QVector2D(glX, 0.0f);
-        transform.scale    = QVector2D(1.0f, glY);
-        const float intensity = glY / PRPSConstants::GL_AXIS_LENGTH;
-        transform.color       = calculateColor(intensity);
-        out.push_back(transform);
-    };
-
-    CyclePhase::forEachPeak(cycleData, m_displayLineCount, pushLine);
+    update();
 }
 
 void PRPSChart::processCycle(const std::vector<float>& cycleData) {
@@ -537,13 +496,6 @@ void PRPSChart::processCycle(const std::vector<float>& cycleData) {
     newGroup->renderSlot = m_nextRenderSlot;
     m_nextRenderSlot = (m_nextRenderSlot + 1) % PRPSRenderer::SlotCount;
     newGroup->amplitudes = cycleData;
-
-    const int cap = (m_displayLineCount > 0 && m_displayLineCount < m_phasePoints) ? m_displayLineCount : m_phasePoints;
-    newGroup->transforms.reserve(static_cast<size_t>(cap));
-
-    if (m_lineTransformsDirty) newGroup->transforms.clear();
-    else buildLineTransformsFromCycle(cycleData, newGroup->transforms);
-
     m_lineGroups.push_back(std::move(newGroup));
 }
 
@@ -613,6 +565,7 @@ void PRPSChart::setFixedRange(float min, float max) {
 void PRPSChart::setAutoRange(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAutoRange")) return;
     const auto seed = getCurrentRange();
+    restoreRangeWindow();
     m_rangeMode = RangeMode::Auto;
     m_dynamicRange.setConfig(config);
     m_dynamicRange.setInitialRange(seed.first, seed.second);
@@ -630,6 +583,7 @@ void PRPSChart::setAdaptiveRange(float initialMin, float initialMax, const Dynam
         qWarning() << "PRPS 初始量程端点必须为有限数值";
         return;
     }
+    restoreRangeWindow();
     m_rangeMode     = RangeMode::Adaptive;
     m_configuredMin = range.first;
     m_configuredMax = range.second;
@@ -719,7 +673,6 @@ void PRPSChart::applyCurrentRange(bool forceTicks) {
     m_displayMin = range.first;
     m_displayMax = range.second;
     updateAxisTicks(range.first, range.second);
-    if (changed) recalculateLineGroups();
     update();
     if (changed) emit rangeChanged(range.first, range.second);
 }
@@ -745,7 +698,6 @@ void PRPSChart::setPhaseRange(float min, float max) {
     m_phaseMin = min;
     m_phaseMax = max;
     setTicksRange('x', min, max, CyclePhase::tickStep(min, max));
-    recalculateLineGroups();
 }
 
 void PRPSChart::setPhasePoint(int phasePoint) {
@@ -793,26 +745,12 @@ float PRPSChart::mapGLToAmplitude(float glY) const {
         (static_cast<double>(displayMax) - displayMin) + displayMin);
 }
 
-void PRPSChart::recalculateLineGroups() {
-    // 一帧前可能送入多个周期，历史映射只按最终量程重建一次。
-    m_lineTransformsDirty = true;
-    update();
+void PRPSChart::restoreRangeWindow() {
+    if (m_rangeMode != RangeMode::Fixed) return;
+    // 固定量程不扫描每个周期。切回动态量程时仅重建仍在滚动窗口内的极值。
+    m_rangeWindow.clear();
+    for (const auto& group : m_lineGroups) m_rangeWindow.append(group->amplitudes);
 }
-
-void PRPSChart::rebuildLineGroups() {
-    const int cap = (m_displayLineCount > 0 && m_displayLineCount < m_phasePoints) ? m_displayLineCount : m_phasePoints;
-
-    for (auto& group : m_lineGroups) {
-        group->transforms.clear();
-        group->transforms.reserve(static_cast<size_t>(cap));
-        buildLineTransformsFromCycle(group->amplitudes, group->transforms);
-        group->instanceBufferDirty = true;
-    }
-
-    m_lineTransformsDirty = false;
-}
-
-// ==================== 暂停/恢复 API 实现 ====================
 
 void PRPSChart::pause(bool blockNewData) {
     m_paused = true;
@@ -925,9 +863,11 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     }
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_adaptiveLayout) glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glLineWidth(1.0f);
-    if (!m_pulseRenderer->drawEvents(matrices.projection, matrices.view, PRPSConstants::GL_AXIS_LENGTH)) {
+    if (!m_pulseRenderer->drawEvents(matrices.projection, matrices.view, PRPSConstants::GL_AXIS_LENGTH,
+                                      isAdaptiveLayoutEnabled(), backgroundColor())) {
         m_staticEventsFailed = true;
         qWarning() << "静态 PRPS 绘制失败，CPU 快照仍完整保留";
         m_staticEmptyLabel->setText(QStringLiteral("事件绘制失败，完整数据仍已保留"));
@@ -941,15 +881,30 @@ std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, dou
         !renderOptions().data || !std::isfinite(tolerance) || tolerance < 0.0 || !rect().contains(pos.toPoint())) return {};
     const auto matrices = eventMatrices(chartMatrices());
     const QMatrix4x4 matrix = matrices.projection * matrices.view;
+    const auto& offsets = m_staticEvents->m_cellOffsets;
+    const auto rowX = matrix.row(0), rowY = matrix.row(1), rowW = matrix.row(3);
+    const float cx = float(2 * pos.x() / width() - 1), cy = float(1 - 2 * pos.y() / height());
+    constexpr float size = PRPSConstants::GL_AXIS_LENGTH;
+    // 齐次像素平面上，任一脉冲从底到顶的方向都平行于 (u.y, v.y)。
+    // 对法线做一次点积即可得到距离下界，无须对每条远处脉冲做裁剪与透视除法。
+    const auto u = (rowX - cx * rowW) * (width() * 0.5f);
+    const auto v = (rowY - cy * rowW) * (height() * 0.5f);
+    const auto normal = QVector2D(v.y(), -u.y()).normalized();
+    const auto line = normal.x() * u + normal.y() * v;
+    const float maxW = rowW.w() + size * (std::max(0.0f, rowW.x()) +
+                       std::max(0.0f, rowW.y()) + std::max(0.0f, rowW.z()));
+    const float margin = 32 * std::numeric_limits<float>::epsilon() * (1 + size * (u.length() + v.length()));
+    double limit = maxW * tolerance + margin;
     double bestDistance = tolerance * tolerance;
     double bestDepth = std::numeric_limits<double>::infinity();
     std::optional<StaticEventHit> result;
     const auto& instances = m_staticEvents->m_instances;
-    for (std::size_t i = 0; i < instances.size(); ++i) {
+    const auto test = [&](std::size_t i) {
         const auto& instance = instances[i];
         const float x = instance.phaseHeight[0] * PRPSConstants::GL_AXIS_LENGTH;
         const float y = instance.phaseHeight[1] * PRPSConstants::GL_AXIS_LENGTH;
         const float z = instance.sequence * PRPSConstants::GL_AXIS_LENGTH;
+        if (!offsets.empty() && std::abs(line.x() * x + line.z() * z + line.w()) > limit) return;
         QVector4D a = matrix * QVector4D(x, 0.0f, z, 1.0f);
         QVector4D b = matrix * QVector4D(x, y, z, 1.0f);
         // 与 GPU 一样先裁剪线段，避免相机背后或近裁面之外的事件误命中。
@@ -963,25 +918,52 @@ std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, dou
                 else if (end < 0.0) high = std::min(high, start / (start - end));
             }
         }
-        if (low > high) continue;
+        if (low > high) return;
         const auto delta = b - a;
         b = a + delta * static_cast<float>(high);
         a += delta * static_cast<float>(low);
-        if (a.w() <= 1e-8f || b.w() <= 1e-8f) continue;
+        if (a.w() <= 1e-8f || b.w() <= 1e-8f) return;
         a /= a.w(); b /= b.w();
         const QPointF start((a.x() + 1.0) * width() / 2.0, (1.0 - a.y()) * height() / 2.0);
         const QPointF end((b.x() + 1.0) * width() / 2.0, (1.0 - b.y()) * height() / 2.0);
-        const auto line = end - start;
-        const double length = QPointF::dotProduct(line, line);
-        const double t = length > 0.0 ? std::clamp(QPointF::dotProduct(pos - start, line) / length, 0.0, 1.0) : 0.0;
-        const auto difference = pos - (start + line * t);
+        const auto segment = end - start;
+        const double length = QPointF::dotProduct(segment, segment);
+        const double t = length > 0.0 ? std::clamp(QPointF::dotProduct(pos - start, segment) / length, 0.0, 1.0) : 0.0;
+        const auto difference = pos - (start + segment * t);
         const double distance = QPointF::dotProduct(difference, difference);
         const double depth = a.z() + t * (b.z() - a.z());
-        if (distance < bestDistance || (distance == bestDistance && depth < bestDepth)) {
+        if (distance < bestDistance || (distance == bestDistance &&
+            (depth < bestDepth || (depth == bestDepth && result && i < result->index)))) {
             bestDistance = distance;
             bestDepth = depth;
+            limit = maxW * std::sqrt(bestDistance) + margin;
             result = m_staticEvents->event(i);
         }
+    };
+    if (offsets.empty() || tolerance >= std::max(width(), height())) {
+        for (std::size_t i = 0; i < instances.size(); ++i) test(i);
+        return result;
+    }
+
+    // 在齐次裁剪空间将鼠标容差矩形变成四个半空间。只有整个柱体在某个平面
+    // 外侧时才排除这一格，因此跨近裁面、旋转和透视缩放仍走上面的精确线段测试。
+    constexpr auto side = PRPSEventSnapshot::PickGrid;
+    const float dx = float(2 * tolerance / width()), dy = float(2 * tolerance / height());
+    const auto support = [=](QVector4D plane) {
+        const float u = plane.x() * size / side, v = plane.z() * size / side;
+        const float bias = plane.w() + std::max(0.0f, plane.y() * size) + std::max(0.0f, u) + std::max(0.0f, v);
+        const float guard = 32 * std::numeric_limits<float>::epsilon() * (1 + plane.length() * size);
+        return QVector3D(u, v, bias + guard);
+    };
+    const QVector3D planes[] = {support(rowX - rowW * (cx - dx)), support(rowW * (cx + dx) - rowX),
+                                support(rowY - rowW * (cy - dy)), support(rowW * (cy + dy) - rowY)};
+    for (unsigned cell = 0; cell < side * side; ++cell) {
+        if (offsets[cell] == offsets[cell + 1]) continue;
+        const QVector3D origin(cell % side, cell / side, 1);
+        if (std::any_of(std::begin(planes), std::end(planes), [&](const QVector3D& plane) {
+                return QVector3D::dotProduct(plane, origin) < 0;
+            })) continue;
+        for (auto j = offsets[cell]; j < offsets[cell + 1]; ++j) test(m_staticEvents->m_eventIndices[j]);
     }
     return result;
 }

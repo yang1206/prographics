@@ -374,7 +374,6 @@ namespace ProGraphics {
       bool instanceBufferDirty = true;
       int renderSlot = 0;
       std::vector<float> amplitudes;
-      std::vector<Transform2D> transforms;
     };
 
     struct AdaptiveLayout;
@@ -396,7 +395,6 @@ namespace ProGraphics {
     bool m_staticPickCandidate = false;
     std::deque<std::unique_ptr<LineGroup>> m_lineGroups;
     RangeWindow m_rangeWindow{PRPSConstants::MAX_LINE_GROUPS};
-    bool m_lineTransformsDirty = false;
     std::vector<std::unique_ptr<LineGroup>> m_recycledGroups;
     std::unique_ptr<PRPSRenderer> m_pulseRenderer;
     int m_nextRenderSlot = 0;
@@ -440,11 +438,6 @@ namespace ProGraphics {
 
     void updateAnimationState();
 
-    /**
-     * @brief 由一周期幅值序列生成竖线实例变换（分桶取峰值或全采样）
-     */
-    void buildLineTransformsFromCycle(const std::vector<float> &cycleData, std::vector<Transform2D> &out) const;
-
     float mapPhaseToGL(double phase) const;
 
     float mapAmplitudeToGL(float amplitude) const;
@@ -453,9 +446,7 @@ namespace ProGraphics {
 
     float mapGLToAmplitude(float glY) const;
 
-    void recalculateLineGroups();
-
-    void rebuildLineGroups();
+    void restoreRangeWindow();
 
     void forceUpdateRange();
 

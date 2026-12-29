@@ -132,12 +132,15 @@ private:
     PRPSEventSnapshot() = default;
     struct Instance {
         float phaseHeight[2];
-        float color[4];
         float sequence;
     };
-    static_assert(sizeof(float) == 4 && sizeof(Instance) == 28);
+    static_assert(sizeof(float) == 4 && sizeof(Instance) == 12);
     PRPSEventSequenceData m_data;
     std::vector<Instance> m_instances;
+    // 相位 × 序列索引只保存原下标，不改变上传顺序。小快照直接遍历。
+    static constexpr unsigned PickGrid = 64;
+    std::vector<std::uint32_t> m_cellOffsets, m_eventIndices;
+    void buildPickIndex();
 };
 
 } // namespace ProGraphics

@@ -103,6 +103,31 @@ void checkPicking(const LayoutProbe& chart) {
     CHECK(hit && hit->index == 0 && hit->event.sourceEventId == 123);
 }
 
+template<class Chart>
+void checkFixedWindow(int capacity) {
+    Chart chart;
+    chart.setPhasePoint(2);
+    chart.setFixedRange(-70, 0);
+    for (int i = 0; i < 11; ++i) chart.addCycleData({-500, 500});
+    chart.addCycleData({-60, 18});
+    for (int i = 1; i < capacity; ++i) chart.addCycleData({-41, -40});
+    ProGraphics::DynamicRange::DynamicRangeConfig cfg;
+    cfg.shrinkDelayMs = 0;
+    cfg.bufferRatio = 0;
+    chart.setAutoRange(cfg);
+    auto range = chart.getCurrentRange();
+    CHECK(range.first <= -60 && range.first > -500);
+    CHECK(range.second >= 18 && range.second < 500);
+    chart.addCycleData({-41, -40});
+    range = chart.getCurrentRange();
+    CHECK(range.first > -60 && range.second < -30);
+    chart.setFixedRange(-55, -10);
+    chart.addCycleData({-80, 20});
+    chart.setAdaptiveRange(-50, -20, cfg);
+    range = chart.getCurrentRange();
+    CHECK(range.first <= -80 && range.second >= 20);
+}
+
 void checkCustomAxes() {
     LayoutProbe chart;
     chart.setViewport(1000, 550);
@@ -136,11 +161,51 @@ void checkCustomAxes() {
     CHECK(chart.config().grid.yz.visible);
 }
 
+// A large snapshot uses the spatial index. Duplicating the small exhaustive set must never
+// change a pick, including equal-depth ties or points on an index cell boundary.
+void checkIndexedPicking() {
+    ProGraphics::PRPSEventSequenceData data;
+    for (unsigned i = 0; i < 256; ++i) {
+        data.events.push_back({360.0 * (i % 17) / 16, -70.0 + 70.0 * ((i * 19) % 32) / 31,
+                               double((i * 23) % 33) / 32, i});
+    }
+    LayoutProbe small, large;
+    CHECK(small.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(data)));
+    const auto block = data.events;
+    for (int i = 0; i < 32; ++i) data.events.insert(data.events.end(), block.begin(), block.end());
+    CHECK(large.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+    int hits = 0;
+    for (bool adaptive : {false, true}) {
+        for (auto* chart : {&small, &large}) {
+            chart->setAdaptiveLayoutEnabled(adaptive);
+            chart->setViewport(760, 380);
+        }
+        for (int turn = 0; turn < 3; ++turn) {
+            for (int i = 0; i < 140; ++i) {
+                const QPointF p((31 * i) % 760, (89 * i) % 380);
+                const double tolerance = i % 3 == 0 ? 0.5 : 6.0;
+                const auto expected = small.pickStaticEvent(p, tolerance);
+                const auto actual = large.pickStaticEvent(p, tolerance);
+                CHECK(bool(expected) == bool(actual));
+                if (expected) {
+                    CHECK(expected->index == actual->index);
+                    CHECK(expected->event.sourceEventId == actual->event.sourceEventId);
+                    ++hits;
+                }
+            }
+            small.rotateAndZoom();
+            large.rotateAndZoom();
+        }
+    }
+    CHECK(hits > 40);
+}
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    checkFixedWindow<ProGraphics::PRPSChart>(ProGraphics::PRPSConstants::MAX_LINE_GROUPS);
     checkCustomAxes();
+    checkIndexedPicking();
     LayoutProbe chart;
     chart.setFixedRange(-70, 0);
     chart.setViewport(320, 640);

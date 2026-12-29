@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <stdexcept>
 
 namespace ProGraphics {
@@ -157,10 +158,10 @@ PRPSEventSnapshot::Ptr PRPSEventSnapshot::prepare(PRPSEventSequenceData data, QS
             return {};
         }
         const float height = position(event.amplitude, data.amplitude.minimum, data.amplitude.maximum);
-        const QVector4D color = calculateColor(height);
         snapshot->m_instances.push_back({{position(event.phase, data.phase.minimum, data.phase.maximum), height},
-            {color.x(), color.y(), color.z(), color.w()}, position(event.sequence, data.sequence.minimum, data.sequence.maximum)});
+            position(event.sequence, data.sequence.minimum, data.sequence.maximum)});
     }
+    snapshot->buildPickIndex();
     snapshot->m_data = std::move(data);
     return snapshot;
 } catch (const std::bad_alloc&) {
@@ -169,6 +170,23 @@ PRPSEventSnapshot::Ptr PRPSEventSnapshot::prepare(PRPSEventSequenceData data, QS
 } catch (const std::length_error&) {
     fail(error, QStringLiteral("事件快照超过容器可表示的容量"));
     return {};
+}
+
+void PRPSEventSnapshot::buildPickIndex() {
+    const auto size = m_instances.size();
+    if (size < PickGrid * PickGrid || size > std::numeric_limits<std::uint32_t>::max()) return;
+    const auto cell = [](const Instance& point) {
+        const auto x = std::min(PickGrid - 1, static_cast<unsigned>(point.phaseHeight[0] * PickGrid));
+        const auto z = std::min(PickGrid - 1, static_cast<unsigned>(point.sequence * PickGrid));
+        return z * PickGrid + x;
+    };
+    m_cellOffsets.resize(PickGrid * PickGrid + 1);
+    m_eventIndices.resize(size);
+    for (const auto& point : m_instances) ++m_cellOffsets[cell(point)];
+    std::partial_sum(m_cellOffsets.begin(), m_cellOffsets.end(), m_cellOffsets.begin());
+    for (auto i = size; i-- > 0;) {
+        m_eventIndices[--m_cellOffsets[cell(m_instances[i])]] = static_cast<std::uint32_t>(i);
+    }
 }
 
 std::optional<StaticEventHit> PRPSEventSnapshot::event(std::size_t index) const {
