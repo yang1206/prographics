@@ -264,6 +264,7 @@ struct LineChart::Layout {
 struct LineChart::Panels {
     QVector<double> rows,columns;
     QVector<Layout> items;
+    QSize layoutSize;
     Qt::Orientations linked=Qt::Horizontal;
     int maximized=-1, drag=-1;
     // 正数为列边界，负数为行边界。
@@ -788,6 +789,7 @@ void LineChart::layoutPanels() {
         return result;
     };
     const auto xs=edges(panels.columns,width()),ys=edges(panels.rows,height());
+    panels.layoutSize=size();
     for (int i=0;i<panels.items.size();++i) {
         auto& item=panels.items[i];
         const int row=i/panels.columns.size(),col=i%panels.columns.size();
@@ -939,18 +941,37 @@ bool LineChart::changePanel(int i,Range x,Range y,Qt::Orientations axes,
     if (!m_panels || !m_panels->contains(i) || !valid(x) || !valid(y)) return false;
     m_initialFit=false;
     auto& item=m_panels->items[i];
-    if (axes.testFlag(Qt::Horizontal)) item.viewX=x;
-    if (axes.testFlag(Qt::Vertical)) item.viewY=y;
+    // 固定量程可逐通道重复设置。仍初始化并同步联动轴，只省去未变化的布局和重绘。
+    bool changed=pixel.has_value() || m_panels->layoutSize!=size();
+    const auto assign=[&](Range& target,Range requested) {
+        if (target.min!=requested.min || target.max!=requested.max) changed=true;
+        target=requested;
+    };
+    if (axes.testFlag(Qt::Horizontal)) assign(item.viewX,x);
+    if (axes.testFlag(Qt::Vertical)) assign(item.viewY,y);
     item.initialized|=axes;
     if (pixel) correctAnchor(i,item.viewX,item.viewY,*pixel,value,axes);
     const auto linked=axes&m_panels->linked;
-    for (auto& other:m_panels->items) {
+    if (linked) for (auto& other:m_panels->items) {
         other.initialized|=linked;
-        if (linked.testFlag(Qt::Horizontal)) other.viewX=item.viewX;
-        if (linked.testFlag(Qt::Vertical)) other.viewY=item.viewY;
+        if (linked.testFlag(Qt::Horizontal)) assign(other.viewX,item.viewX);
+        if (linked.testFlag(Qt::Vertical)) assign(other.viewY,item.viewY);
     }
-    layoutPanels();
-    update(); updateOverlay(); emit viewRangeChanged();
+    // 字体、DPI 和线宽可能在下一次 paint 前改变所有子图的刻度间距。
+    if (!changed) {
+        const auto& visible=m_panels->items.at(std::max(0,m_panels->maximized));
+        const auto& old=visible.config;
+        const auto& cfg=config();
+        changed=!visible.valid || visible.dpr!=devicePixelRatioF() ||
+            visible.dpiX!=logicalDpiX() || visible.dpiY!=logicalDpiY() || visible.appFont!=QGuiApplication::font() ||
+            old.axis.x.thickness!=cfg.axis.x.thickness || old.axis.y.thickness!=cfg.axis.y.thickness ||
+            old.grid.xy.thickness!=cfg.grid.xy.thickness;
+    }
+    if (changed) {
+        layoutPanels();
+        update(); updateOverlay();
+    }
+    emit viewRangeChanged();
     return true;
 }
 

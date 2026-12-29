@@ -72,6 +72,33 @@ void testLegendButtons() {
 }
 
 void testPanels() {
+    {
+        int changes=0;
+        LineChart fixed;
+        fixed.resize(800,400);
+        CHECK(fixed.setPanelGrid(1,2));
+        fixed.setLinkedAxes({});
+        QObject::connect(&fixed,&LineChart::viewRangeChanged,[&]{++changes;});
+        // Even the default range initializes an empty panel before its first frame.
+        CHECK(fixed.setPanelRange(0,{0,1},{0,1}));
+        QVector<LineChart::Series> data(2);
+        data[0].id="A"; data[1].id="B";
+        data[0].y=data[1].y={-4,0,4};
+        CHECK(fixed.setSeries(data));
+        CHECK(fixed.panelRange(0)==QRectF(0,0,1,1));
+        CHECK(fixed.panelRange(1)!=fixed.panelRange(0));
+        fixed.setLinkedAxes(Qt::Horizontal|Qt::Vertical);
+        CHECK(fixed.panelRange(1)==fixed.panelRange(0));
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==3);
+        const auto before=fixed.panelPlotRect(1);
+        fixed.resize(1400,400);
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==4);
+        CHECK(fixed.panelPlotRect(1).width()>before.width());
+        const auto resized=fixed.panelPlotRect(1);
+        fixed.setAxisThickness('x',16);
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==5);
+        CHECK(fixed.panelPlotRect(1)!=resized);
+    }
     LineChart grid;
     grid.resize(1280,960);
     CHECK(grid.setPanelGrid(4,2));
