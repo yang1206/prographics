@@ -81,6 +81,19 @@ namespace ProGraphics {
       setFocusPolicy(Qt::NoFocus);
     }
 
+    // 裁剪区域相同并不代表投影相同，且 QRectF 的模糊比较会漏掉大坐标下的小幅平移。
+    bool updateProjection(const QRectF& plot, const QRectF& data) {
+      const auto exact = [](const QRectF& a, const QRectF& b) {
+        return a.x() == b.x() && a.y() == b.y() && a.width() == b.width() && a.height() == b.height();
+      };
+      if (!m_completed.isEmpty() && exact(plot, m_projectedPlot) && exact(data, m_projectedData)) return false;
+      m_projectedPlot = plot;
+      m_projectedData = data;
+      return true;
+    }
+
+    void invalidateProjection() { m_projectedPlot = {}; }
+
     bool setPlotRect(const QRectF& plot) {
       if (plot == m_plot) return false;
       const auto oldBounds = QRegion(damage(m_completed)).united(damage(m_draft));
@@ -124,6 +137,7 @@ namespace ProGraphics {
       update(dirty);
     }
 
+    QRectF m_projectedPlot, m_projectedData;
     QRectF m_plot;
     QPainterPath m_completed, m_draft;
   };
@@ -246,6 +260,7 @@ namespace ProGraphics {
     QPainterPath path;
     const auto data = chartDataRect();
     if (m_selection && plot.isValid() && isFiniteRect(data)) {
+      if (!m_selectionOverlay->updateProjection(plot, data) && !layoutChanged) return;
       if (const auto* bounds = std::get_if<QRectF>(&*m_selection)) {
         const QRectF projected(toWidget(bounds->topLeft(), plot, data),
                                toWidget(bounds->bottomRight(), plot, data));
@@ -269,6 +284,7 @@ namespace ProGraphics {
       return false;
     }
 
+    m_selectionOverlay->invalidateProjection();
     m_selectionPoints.clear();
     m_selectionOverlay->setDraft({});
     m_selection = region;

@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QFocusEvent>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -190,6 +191,22 @@ void polygonSelectionAndDegeneracy() {
     CHECK(polygon.containsPoint({240, -60}, Qt::OddEvenFill));
     CHECK(!polygon.containsPoint({72, -40}, Qt::OddEvenFill));
 
+    auto* overlay = chart.findChild<QWidget*>(Qt::FindDirectChildrenOnly);
+    CHECK(overlay);
+    const auto image = [&] {
+        QImage result(overlay->size(), QImage::Format_ARGB32_Premultiplied);
+        result.fill(Qt::transparent);
+        overlay->render(&result, {}, {}, QWidget::RenderFlags{});
+        return result;
+    };
+    const auto initial = image();
+    chart.setTicksRange('x', 0, 360, 15);
+    CHECK(image() == initial);
+    chart.setTicksRange('x', 0, 300, 15);
+    CHECK(image() != initial);
+    chart.setTicksRange('x', 0, 360, 30);
+    CHECK(image() == initial);
+
     press(chart, start);
     move(chart, {300, 400});
     move(chart, {400, 300});
@@ -203,6 +220,15 @@ void polygonSelectionAndDegeneracy() {
     release(chart, {200, 500});
     CHECK(chart.selection() != result);
     CHECK(std::get<QPolygonF>(*chart.selection()).size() == 4);
+    const auto replacement = image();
+    CHECK(replacement != initial);
+    chart.clearSelection();
+    CHECK(image() != replacement);
+    press(chart, start);
+    move(chart, {500, 500});
+    move(chart, {500, 200});
+    release(chart, start);
+    CHECK(image() == initial);
 }
 
 void staticPrpdUsesSnapshotDataCoordinates() {
