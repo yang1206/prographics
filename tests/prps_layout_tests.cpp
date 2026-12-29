@@ -1,4 +1,5 @@
 ﻿#include "prographics/charts/prps/prps.h"
+#include "prographics/charts/prpd/prpd.h"
 #include <QApplication>
 #include <cmath>
 #include <cstdlib>
@@ -203,6 +204,7 @@ void checkIndexedPicking() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    checkFixedWindow<ProGraphics::PRPDChart>(ProGraphics::PRPDConstants::MAX_CYCLES);
     checkFixedWindow<ProGraphics::PRPSChart>(ProGraphics::PRPSConstants::MAX_LINE_GROUPS);
     checkCustomAxes();
     checkIndexedPicking();

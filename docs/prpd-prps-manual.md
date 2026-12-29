@@ -409,9 +409,36 @@ prpd->setTicksFormatter('y', [](float value) {
 ```powershell
 .\ProGraphicsExamples.exe --stress
 .\ProGraphicsExamples.exe --stress-auto daily.csv --stress-preset daily --stress-warmup 10 --stress-duration 60
+.\ProGraphicsExamples.exe --stress-auto dense.csv --stress-preset dense --stress-adaptive --stress-warmup 12 --stress-duration 1800
 ```
 
-预设支持 `daily`（日常负载）、`dense`（稠密高压）、`steady`（重复周期）和 `range`（幅值变化）。CSV 父目录需已存在；自动运行正常完成并保存报告返回 0，参数错误、取消或保存失败返回 2。
+预设支持 `daily`（日常负载）、`dense`（稠密高压）、`steady`（重复周期）和 `range`（幅值变化）。自动压测加 `--stress-adaptive` 开启 PRPS 自适应布局。CSV 父目录需已存在，自动运行正常完成并保存报告返回 0，参数错误、取消或保存失败返回 2。
+
+### 复测单项与三图负载
+
+启用 `PROGRAPHICS_BUILD_TESTS` 后单独构建 `ProGraphicsBenchmark` 目标。在可执行文件所在目录运行以下命令，需要支持 OpenGL 4.1 的图形环境。
+
+```powershell
+.\ProGraphicsBenchmark.exe --verify
+.\ProGraphicsBenchmark.exe screenshots
+.\ProGraphicsBenchmark.exe > timings.csv
+.\ProGraphicsBenchmark.exe --rolling > rolling.csv
+```
+
+第一条命令检查真实帧缓冲中的分桶峰值、透明叠加、非有限值、环形覆盖、增量计数、重复重绘、参考线及模式切换。第二条保存截图。第三条按固定输入预热 2 批，取后续 9 批的每次操作平均耗时，再报告中位数、最小值和最大值，单位为微秒。绘制项在批次边界等待 GPU 完成，不含桌面合成和截图编码。
+
+| 项目 | 测量范围 |
+|---|---|
+| `feed`、`setSeries` | 提交一批数据，不执行绘制 |
+| `redraw`、`stream` | 只重绘，或送入一批新数据后绘制一帧 |
+| `ThreeCharts.stream` | 同一轮更新并绘制 PRPD、PRPS 和 8 条折线，包含三次图形上下文切换。512 相位点配每条 2048 点，2048 相位点配每条 65536 点 |
+| `ThreeCharts.rollingFull`、`ThreeCharts.rollingDefault` | 第四条命令使用自适应 PRPS，按实际经过时间推进，分别绘制所有相位点和默认 50 个峰值桶。每轮目标间隔 20 ms，预热 70 轮，统计随后 9 批、每批 10 轮的耗时。每轮都等三张图的 GPU 工作完成，计时不含节拍等待 |
+| `ThreeCharts.submitFull`、`ThreeCharts.submitDefault` | 上述同一轮的 CPU 提交时间，截止到最后一张图提交完成，包含驱动可能产生的阻塞 |
+| `PRPS.spreadFull`、`PRPS.spreadDefault` | 暂停上述滚动画面，单独计时重绘位于不同深度的 PRPS 周期。实际保留周期数受调度和滚动速度影响 |
+| `PRPS.staticRedraw`、`PRPS.adaptiveStaticRedraw` | 分别用普通布局、自适应布局重绘 50 个不同深度的周期，每周期 720 点 |
+| `PRPS.pick` | 在 524288 条静态事件中按固定鼠标轨迹拾取，标准错误流打印命中 ID 校验值 |
+
+第三条命令中的实时 PRPS 单项和三图基准保留全部相位点，通过 `pause(false)` 固定滚动位置并继续送数，测量同一深度叠加的负载。实际窗口内连续滚动的帧率、界面延迟和进程 CPU 使用量请看示例压测。
 
 ## 常见问题
 
@@ -427,7 +454,7 @@ PRPD 停止输入后不再推进统计窗口和量程更新。需要立即清空
 
 ### 相位采样点数必须是 200 吗？
 
-不是。先调用 `setPhasePoint(N)`，再输入长度为 N 的周期。改变点数会清空历史，零和负数不接受。实时 PRPD 的幅值分箱数固定为 100；静态 PRPD 的分箱由传入数据指定。
+先调用 `setPhasePoint(N)`，再输入长度为 N 的周期。改变点数会清空历史，零和负数不接受。实时 PRPD 的幅值分箱数固定为 100，单个 OpenGL 缓冲区的字节数限制使 N 最多为 2,684,354，超出时保留原配置。静态 PRPD 的分箱由传入数据指定。
 
 ### PRPS 没显示所有采样点，是数据丢了吗？
 

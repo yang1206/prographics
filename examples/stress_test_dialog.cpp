@@ -198,7 +198,7 @@ struct StressTestDialog::Impl {
     QGridLayout* chartGrid = nullptr;
     QComboBox *preset, *kind, *shape, *range;
     QSpinBox *channels, *phases, *rate, *density, *warmup, *duration, *lines, *animation, *seed, *budget;
-    QCheckBox *references, *hidden;
+    QCheckBox *references, *hidden, *adaptiveLayout;
     QCheckBox *geometryLayer, *textLayer, *dataLayer, *textCache;
     QPushButton *startButton, *stopButton, *exportButton;
     QLabel *status, *summary, *resources, *device;
@@ -317,7 +317,8 @@ struct StressTestDialog::Impl {
         config->addWidget(textLayer, 3, 2, 1, 2);
         config->addWidget(dataLayer, 3, 4, 1, 2);
         config->addWidget(textCache, 3, 6, 1, 2);
-        config->addWidget(new QLabel("关闭图层用于定位瓶颈", configuration), 3, 8, 1, 2);
+        adaptiveLayout = new QCheckBox("PRPS 自适应布局", configuration);
+        config->addWidget(adaptiveLayout, 3, 8, 1, 2);
         textCache->setToolTip("取消后使用原有文字绘制路径；保持其他配置相同，比较文字耗时、FPS 和界面延迟。");
         dataLayer->setToolTip("只关闭数据绘制，继续送入数据和更新统计；PRPD 延后到绘制时的统计重建仍执行。");
         rate->setToolTip("每通道每秒的周期数；组合模式下，同一个周期分别送入一张 PRPD 和一张 PRPS。");
@@ -452,6 +453,7 @@ struct StressTestDialog::Impl {
         } else {
             entry.prps = chart;
             entry.name = QString("通道 %1 PRPS").arg(channel + 1);
+            chart->setAdaptiveLayoutEnabled(adaptiveLayout->isChecked());
             chart->setDisplayLineCount(lines->value());
             chart->setUpdateInterval(animation->value());
             if (references->isChecked()) chart->setPhaseAmplitudePlaneLines({{-50.0f}, {-35.0f}});
@@ -519,7 +521,7 @@ struct StressTestDialog::Impl {
             QString::number(density->value()), shape->currentText(), range->currentText(), QString::number(seed->value()),
             QString::number(runRate), QString::number(runWarmup), QString::number(runDuration),
             QString::number(lines->value()), QString::number(animation->value()), QString::number(runBudget),
-            references->isChecked() ? "是" : "否"};
+            references->isChecked() ? "是" : "否", adaptiveLayout->isChecked() ? "是" : "否"};
         configuration->hide();
         prepareBank();
         prepareCharts();
@@ -760,7 +762,7 @@ struct StressTestDialog::Impl {
             runRenderOptions.data ? "是" : "否", runRenderOptions.cachedText ? "是" : "否"});
         QStringList header{"计时开始UTC", "结束状态", "构建类型", "Qt版本", "编译器", "系统", "GPU厂商", "渲染设备", "OpenGL版本",
             "通道数", "图表组合", "相位点数", "非底值概率百分比", "数据类型", "量程模式", "种子", "目标周期每秒每通道",
-            "预热秒数", "设定计时秒数", "PRPS线数设置", "动画间隔ms", "送入预算ms", "参考线", "实际计时秒数",
+            "预热秒数", "设定计时秒数", "PRPS线数设置", "动画间隔ms", "送入预算ms", "参考线", "PRPS自适应布局", "实际计时秒数",
             "开始隐藏", "结束隐藏", "计时中切换隐藏", "预热送入周期每通道", "目标周期每通道", "实际送入周期每通道",
             "最终缺口每通道", "最大积压每通道", "界面延迟样本数", "界面延迟P95ms估计", "界面延迟P99ms估计", "界面延迟最大ms",
             "进程平均CPU核数", "进程采样峰值CPU核数", "开始工作集MiB", "结束工作集MiB", "采样峰值工作集MiB", "样本库幅值数据MiB",
@@ -804,8 +806,10 @@ void StressTestDialog::reject() {
     QDialog::reject();
 }
 
-void StressTestDialog::startAutomatically(int warmupSeconds, int durationSeconds, const QString& csvPath, int presetIndex) {
+void StressTestDialog::startAutomatically(int warmupSeconds, int durationSeconds, const QString& csvPath,
+                                          int presetIndex, bool adaptive) {
     m_impl->preset->setCurrentIndex(presetIndex);
+    m_impl->adaptiveLayout->setChecked(adaptive);
     m_impl->warmup->setValue(warmupSeconds);
     m_impl->duration->setValue(durationSeconds);
     m_impl->autoClose = true;

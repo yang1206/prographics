@@ -1,10 +1,12 @@
 #include "prographics/charts/line/line_chart.h"
 #include "linear_ticks_p.h"
+#include "core/renderer/line_width_p.h"
 #include <QKeyEvent>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions_4_1_Core>
 #include <QPainter>
 #include <QPainterPath>
 #include <QResizeEvent>
@@ -16,11 +18,48 @@
 #include <QToolBar>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace ProGraphics {
 namespace {
 QString number(double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); }
+// 同一次顺序读取完成有限性检查与 Y 范围统计，不能让 min/max 掩盖中间的 NaN。
+bool seriesBounds(const QVector<double>& samples, double& low, double& high) {
+    const auto* values = samples.constData();
+    const auto count = samples.size();
+    qsizetype i = 0;
+    low = std::numeric_limits<double>::infinity();
+    high = -low;
+#if defined(__SSE2__) || defined(_M_X64)
+    __m128d lo = _mm_set1_pd(low), hi = _mm_set1_pd(high), invalid = _mm_setzero_pd();
+    __m128d lo2 = lo, hi2 = hi, invalid2 = invalid;
+    for (; i + 7 < count; i += 8) {
+        const auto a = _mm_loadu_pd(values + i), b = _mm_loadu_pd(values + i + 2);
+        const auto c = _mm_loadu_pd(values + i + 4), d = _mm_loadu_pd(values + i + 6);
+        invalid = _mm_or_pd(invalid, _mm_cmpunord_pd(a, b));
+        invalid2 = _mm_or_pd(invalid2, _mm_cmpunord_pd(c, d));
+        lo = _mm_min_pd(lo, _mm_min_pd(a, b));
+        hi = _mm_max_pd(hi, _mm_max_pd(a, b));
+        lo2 = _mm_min_pd(lo2, _mm_min_pd(c, d));
+        hi2 = _mm_max_pd(hi2, _mm_max_pd(c, d));
+    }
+    if (_mm_movemask_pd(_mm_or_pd(invalid, invalid2))) return false;
+    lo = _mm_min_pd(lo, lo2);
+    hi = _mm_max_pd(hi, hi2);
+    low = _mm_cvtsd_f64(_mm_min_sd(lo, _mm_unpackhi_pd(lo, lo)));
+    high = _mm_cvtsd_f64(_mm_max_sd(hi, _mm_unpackhi_pd(hi, hi)));
+#endif
+    for (; i < count; ++i) {
+        if (!std::isfinite(values[i])) return false;
+        low = std::min(low, values[i]);
+        high = std::max(high, values[i]);
+    }
+    return std::isfinite(low) && std::isfinite(high);
+}
 LineChart::Range expanded(double lo,double hi,bool padding) {
     const double pad=hi>lo ? (padding ? (hi-lo)*0.05 : 0) : std::max(1.0,std::abs(lo)*0.05);
     const double min=std::isfinite(lo-pad)?lo-pad:lo;
@@ -232,14 +271,15 @@ private:
 };
 
 struct LineChart::Gpu {
+    QOpenGLFunctions_4_1_Core gl;
     QOpenGLShaderProgram program;
     QOpenGLBuffer buffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject vao;
-    QVector<QPair<int,int>> spans;
-    QVector<QVector4D> vertices;
+    QVector<int> offsets;
+    GLint origin = -1, span = -1, uniformX = -1;
     int capacity = 0;
     std::vector<std::unique_ptr<Grid>> grids;
-    GLfloat lineWidthRange[2]{1,1};
+    std::array<GLfloat,2> lineWidthRange{1,1};
 };
 
 struct LineChart::Layout {
@@ -331,6 +371,8 @@ void LineChart::cleanupGL() {
 bool LineChart::setSeries(QVector<Series> series) {
     if (m_panels && series.size()>m_panels->items.size()) return false;
     QVector<QPair<Range,Range>> bounds;
+    QVector<Range> yBounds;
+    yBounds.reserve(series.size());
     QSet<QString> ids;
     double xmin=std::numeric_limits<double>::infinity(), xmax=-xmin, ymin=xmin, ymax=-xmin;
     qsizetype count=0;
@@ -341,26 +383,27 @@ bool LineChart::setSeries(QVector<Series> series) {
             (s.x.isEmpty() && (!std::isfinite(s.xStart) || !std::isfinite(s.xStep) || s.xStep<=0))) return false;
         if (s.y.size()>(std::numeric_limits<int>::max()/int(sizeof(QVector4D)))-count) return false;
         count+=s.y.size();
-        double low=std::numeric_limits<double>::infinity(),high=-low;
-        double previous=-std::numeric_limits<double>::infinity();
-        for (qsizetype i=0;i<s.y.size();++i) {
-            double x=xAt(s,i), y=s.y[i];
-            if (!std::isfinite(x) || !std::isfinite(y) || x<previous) return false;
-            previous=x; xmin=std::min(xmin,x); xmax=std::max(xmax,x);
-            low=std::min(low,y); high=std::max(high,y);
+        if (s.y.isEmpty()) {
+            if (m_panels) bounds.append({Range{}, Range{}});
+            yBounds.append(Range{});
+            continue;
         }
+        // 等间隔 X 已验证正步长，末点有限即可保证中间点有限且非递减。
+        const double first = xAt(s, 0), last = xAt(s, s.y.size() - 1);
+        if (!std::isfinite(first) || !std::isfinite(last)) return false;
+        for (qsizetype i = 1; i < s.x.size(); ++i)
+            if (!(s.x[i] >= s.x[i - 1])) return false;
+        double low, high;
+        if (!seriesBounds(s.y, low, high)) return false;
+        yBounds.append({low, high});
+        xmin=std::min(xmin,first); xmax=std::max(xmax,last);
         ymin=std::min(ymin,low); ymax=std::max(ymax,high);
-        if (m_panels && !s.y.isEmpty()) {
-            bounds.append({expanded(xAt(s,0),previous,false),expanded(low,high,true)});
-        } else if (m_panels) {
-            bounds.append({Range{},Range{}});
-        }
+        if (m_panels) bounds.append({expanded(first,last,false),expanded(low,high,true)});
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
     m_series=std::move(series);
     if (m_legend) for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
-    m_dataX=count ? expanded(xmin,xmax,false) : Range{};
-    m_dataY=count ? expanded(ymin,ymax,false) : Range{};
+    m_seriesY=std::move(yBounds);
     m_dirty=true;
     if (m_panels) {
         for (int i=0;i<m_panels->items.size();++i) {
@@ -468,9 +511,11 @@ void LineChart::correctAnchor(int panel,Range& x,Range& y,QPointF pixel,QPointF 
 void LineChart::fitToData(Qt::Orientations axes) {
     if (m_panels) { fitPanels(-1,axes); return; }
     double xmin=std::numeric_limits<double>::infinity(),xmax=-xmin,ymin=xmin,ymax=-xmin;
-    for (const auto& s:m_series) if (isDrawable(s) && !s.y.isEmpty()) {
+    for (qsizetype i = 0; i < m_series.size(); ++i) {
+        const auto& s = m_series.at(i);
+        if (!isDrawable(s) || s.y.isEmpty()) continue;
         xmin=std::min(xmin,xAt(s,0)); xmax=std::max(xmax,xAt(s,s.y.size()-1));
-        for (double v:s.y) { ymin=std::min(ymin,v); ymax=std::max(ymax,v); }
+        ymin=std::min(ymin,m_seriesY.at(i).min); ymax=std::max(ymax,m_seriesY.at(i).max);
     }
     if (!std::isfinite(xmin)) return;
     setViewRange(axes.testFlag(Qt::Horizontal)?expanded(xmin,xmax,false):m_x,
@@ -1082,22 +1127,26 @@ void LineChart::initializeGLObjects() {
     Coordinate2D::initializeGLObjects();
     m_gpu=std::make_unique<Gpu>();
     auto& g=*m_gpu;
-    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE,g.lineWidthRange);
-    GLint contextFlags=0; glGetIntegerv(GL_CONTEXT_FLAGS,&contextFlags);
-    // 前向兼容上下文移除了宽线；部分驱动查询出的线宽范围仍包含已移除的值。
-    if(contextFlags&GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT) g.lineWidthRange[0]=g.lineWidthRange[1]=1;
+    g.lineWidthRange=currentLineWidthRange();
+    if (!g.gl.initializeOpenGLFunctions()) {
+        qWarning() << "LineChart requires OpenGL 4.1";
+        m_gpu.reset();
+        return;
+    }
     const char* vertex=R"(#version 410 core
-        layout(location=0) in vec4 position;
+        layout(location=0) in double yValue;
+        layout(location=1) in double xValue;
         uniform mat4 viewProjection;
-        uniform vec2 scale, viewHigh, viewLow;
-        uniform float pointSize;
+        uniform dvec2 origin, uniformX;
+        uniform dvec4 span;
+        uniform float axisLength, pointSize;
         void main() {
-            // 高低位补偿减法：先消去可视范围起点，再缩放，保留深度放大时的相邻点。
-            precise vec2 high = position.xy - viewHigh;
-            precise vec2 virtualB = high - position.xy;
-            precise vec2 error = (position.xy - (high - virtualB)) - (viewHigh + virtualB);
-            precise vec2 relative = high + ((position.zw - viewLow) + error);
-            gl_Position=viewProjection*vec4(relative*scale,0,1); gl_PointSize=pointSize;
+            // 保留原始 double 数据，在减去可视范围起点之后才转成 float。
+            precise double x = uniformX.y > 0.0 ? fma(double(gl_VertexID), uniformX.y, uniformX.x) : xValue;
+            dvec2 diff = dvec2(x, yValue) - origin;
+            dvec2 relative = span.z > 0.0 ? diff * span.zw : diff / span.xy;
+            gl_Position = viewProjection * vec4(vec2(relative) * axisLength, 0, 1);
+            gl_PointSize = pointSize;
         }
     )";
     const char* fragment=R"(#version 410 core
@@ -1110,7 +1159,11 @@ void LineChart::initializeGLObjects() {
     }
     g.vao.create(); g.vao.bind(); g.buffer.create(); g.buffer.bind();
     g.buffer.setUsagePattern(QOpenGLBuffer::StreamDraw);
-    g.program.enableAttributeArray(0); g.program.setAttributeBuffer(0,GL_FLOAT,0,4,sizeof(QVector4D));
+    g.program.enableAttributeArray(0);
+    g.program.enableAttributeArray(1);
+    g.origin = g.program.uniformLocation("origin");
+    g.span = g.program.uniformLocation("span");
+    g.uniformX = g.program.uniformLocation("uniformX");
     g.buffer.release(); g.vao.release(); m_dirty=true;
     m_contextConnection=connect(context(),&QOpenGLContext::aboutToBeDestroyed,this,&LineChart::cleanupGL,Qt::DirectConnection);
 }
@@ -1121,25 +1174,40 @@ void LineChart::paintGLObjects() {
     auto& g=*m_gpu;
     g.vao.bind(); g.buffer.bind();
     if (m_dirty) {
-        auto& vertices=g.vertices;
-        vertices.clear();
-        qsizetype total=0; for (const auto& s:m_series) total+=s.y.size();
-        vertices.reserve(total); g.spans.clear();
-        for (const auto& s:m_series) {
-            g.spans.append({int(vertices.size()),int(s.y.size())});
-            for (qsizetype i=0;i<s.y.size();++i) {
-                const double x=(xAt(s,i)-m_dataX.min)/(m_dataX.max-m_dataX.min);
-                const double y=(s.y[i]-m_dataY.min)/(m_dataY.max-m_dataY.min);
-                const float highX=float(x),highY=float(y);
-                vertices.append(QVector4D(highX,highY,float(x-double(highX)),float(y-double(highY))));
+        // 各序列连续存放 Y 和可选 X。等间隔数据只上传 Y，不再逐点拆成四个浮点数。
+        int bytes = 0;
+        g.offsets.clear();
+        for (const auto& s : std::as_const(m_series)) {
+            g.offsets.append(bytes);
+            bytes += int((s.y.size() + s.x.size()) * sizeof(double));
+        }
+        if (bytes > g.capacity) {
+            g.buffer.allocate(bytes);
+            g.capacity = bytes;
+        }
+        if (bytes) {
+            auto* dst = static_cast<char*>(g.buffer.mapRange(0, bytes,
+                QOpenGLBuffer::RangeWrite | QOpenGLBuffer::RangeInvalidateBuffer));
+            int offset = 0;
+            const auto copy = [&](const QVector<double>& values) {
+                const int length = int(values.size() * sizeof(double));
+                if (!length) return;
+                if (dst) std::memcpy(dst + offset, values.constData(), length);
+                else g.buffer.write(offset, values.constData(), length);
+                offset += length;
+            };
+            for (const auto& s : std::as_const(m_series)) {
+                copy(s.y);
+                copy(s.x);
+            }
+            if (dst && !g.buffer.unmap()) {
+                g.buffer.release();
+                g.vao.release();
+                return;
             }
         }
-        const int bytes=int(vertices.size()*sizeof(QVector4D));
-        if (bytes>g.capacity) { g.buffer.allocate(bytes); g.capacity=bytes; }
-        if (bytes) g.buffer.write(0,vertices.constData(),bytes);
         m_dirty=false; ++m_uploads;
     }
-    g.buffer.release();
     glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     g.program.bind();
     const double dpr=devicePixelRatioF();
@@ -1150,28 +1218,38 @@ void LineChart::paintGLObjects() {
         const int bottom=int(std::ceil((height()-plot.bottom())*dpr)), top=int(std::floor((height()-plot.top())*dpr));
         glEnable(GL_SCISSOR_TEST); glScissor(left,bottom,std::max(0,right-left),std::max(0,top-bottom));
         g.program.setUniformValue("viewProjection",projection);
-        const double size=config().size;
-        g.program.setUniformValue("scale",QVector2D(float(size*(m_dataX.max-m_dataX.min)/(x.max-x.min)),
-                                                    float(size*(m_dataY.max-m_dataY.min)/(y.max-y.min))));
-        const double viewX=(x.min-m_dataX.min)/(m_dataX.max-m_dataX.min);
-        const double viewY=(y.min-m_dataY.min)/(m_dataY.max-m_dataY.min);
-        const float highX=float(viewX),highY=float(viewY);
-        g.program.setUniformValue("viewHigh",QVector2D(highX,highY));
-        g.program.setUniformValue("viewLow",QVector2D(float(viewX-double(highX)),float(viewY-double(highY))));
+        g.gl.glUniform2d(g.origin, x.min, y.min);
+        const double dx = x.max - x.min, dy = y.max - y.min;
+        // 常规范围只在 CPU 求一次倒数。极窄的范围保留逐点除法，避免倒数溢出。
+        const bool regular = std::min(dx, dy) >= std::numeric_limits<double>::min();
+        g.gl.glUniform4d(g.span, dx, dy, regular ? 1.0 / dx : 0.0, regular ? 1.0 / dy : 0.0);
+        g.program.setUniformValue("axisLength", float(config().size));
         g.program.setUniformValue("pointSize",float(3*dpr));
         const float lineWidth=std::clamp(float(dpr),g.lineWidthRange[0],g.lineWidthRange[1]);
         glLineWidth(lineWidth);
         // 把线宽、单点大小与像素取整纳入边缘余量，保留中心在范围外但仍覆盖绘图区的笔画。
         const double padding=plot.width()>0 ? (x.max-x.min)/plot.width()*
             (std::max(3*dpr,double(lineWidth))*0.5+1)/dpr : 0;
-        for (int i=first;i<end;++i) if (isDrawable(m_series[i]) && g.spans[i].second) {
-            const auto& s=m_series[i];
-            const auto visible=visibleSpan(s.y.size(),x.min-padding,x.max+padding,
-                                          [&](qsizetype index) { return xAt(s,index); });
-            if(!visible.second) continue;
-            const auto& c=m_series[i].color;
-            g.program.setUniformValue("color",QVector4D(c.redF(),c.greenF(),c.blueF(),c.alphaF()));
-            glDrawArrays(g.spans[i].second==1?GL_POINTS:GL_LINE_STRIP,g.spans[i].first+visible.first,visible.second);
+        for (int i = first; i < end; ++i) {
+            const auto& s = m_series.at(i);
+            if (!isDrawable(s) || s.y.isEmpty()) continue;
+            const auto visible = visibleSpan(s.y.size(), x.min - padding, x.max + padding,
+                                             [&](qsizetype index) { return xAt(s, index); });
+            if (!visible.second) continue;
+            const size_t yOffset = g.offsets.at(i);
+            g.gl.glVertexAttribLPointer(0, 1, GL_DOUBLE, sizeof(double), reinterpret_cast<void*>(yOffset));
+            if (s.x.isEmpty()) {
+                glDisableVertexAttribArray(1);
+                g.gl.glUniform2d(g.uniformX, s.xStart, s.xStep);
+            } else {
+                glEnableVertexAttribArray(1);
+                const size_t xOffset = yOffset + s.y.size() * sizeof(double);
+                g.gl.glVertexAttribLPointer(1, 1, GL_DOUBLE, sizeof(double), reinterpret_cast<void*>(xOffset));
+                g.gl.glUniform2d(g.uniformX, 0, 0);
+            }
+            const auto& c = s.color;
+            g.program.setUniformValue("color", QVector4D(c.redF(), c.greenF(), c.blueF(), c.alphaF()));
+            glDrawArrays(s.y.size() == 1 ? GL_POINTS : GL_LINE_STRIP, visible.first, visible.second);
         }
     };
     if (m_panels) {
@@ -1184,6 +1262,7 @@ void LineChart::paintGLObjects() {
              m_x,m_y,0,int(m_series.size()));
     }
     g.program.release();
+    g.buffer.release();
     g.vao.release();
     glLineWidth(1); glDisable(GL_SCISSOR_TEST); glDepthMask(GL_TRUE);
 }

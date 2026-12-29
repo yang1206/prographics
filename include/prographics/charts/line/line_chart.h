@@ -127,7 +127,8 @@ private:
     void visibilityChanged();
 
     QVector<Series> m_series;
-    Range m_x, m_y, m_dataX, m_dataY;
+    Range m_x, m_y;
+    QVector<Range> m_seriesY;
     bool m_initialFit = true, m_dirty = true;
     bool m_hoverEnabled = true, m_cursorsEnabled = false;
     bool m_panning = false;

@@ -238,6 +238,25 @@ int main(int argc, char** argv) {
     irregular.x[1]=0; CHECK(!c.setSeries({irregular}));
     CHECK(c.series().first().x[1]==1.1); // Invalid batches are atomic.
     CHECK(!c.setSeries({uniform,uniform}));
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (double invalid : {inf, -inf, nan}) {
+        auto bad = irregular;
+        bad.x[1] = invalid;
+        CHECK(!c.setSeries({bad}));
+        auto invalidY = uniform;
+        invalidY.y = {0,1,2,3,4,5,6,7,8};
+        for (int i = 0; i < invalidY.y.size(); ++i) {
+            invalidY.y[i] = invalid;
+            CHECK(!c.setSeries({invalidY}));
+            invalidY.y[i] = i;
+        }
+    }
+    auto overflow = uniform;
+    overflow.xStep = std::numeric_limits<double>::max();
+    overflow.y = {0,1,2};
+    CHECK(!c.setSeries({overflow}));
+    CHECK(c.series().first().x[1] == 1.1);
     uniform.y[0]=std::numeric_limits<double>::quiet_NaN(); CHECK(!c.setSeries({uniform}));
     uniform.y[0]=0; uniform.xStep=0; CHECK(!c.setSeries({uniform}));
     uniform.xStart=1e12; uniform.xStep=0.001; uniform.y={-2,0,2};

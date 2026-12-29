@@ -1,5 +1,6 @@
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/core/graphics/primitive2d.h"
+#include "core/renderer/prpd_renderer_p.h"
 #include "prographics/utils/utils.h"
 #include "charts/cycle_phase_p.h"
 #include "charts/offline_view_p.h"
@@ -58,12 +59,9 @@ void PRPDChart::initializeGLObjects() {
     glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, pointSizeRange);
     m_staticPointSizeRange = QVector2D(pointSizeRange[0], pointSizeRange[1]);
 
-    m_pointRenderer = std::make_unique<Point2D>();
-
-    Primitive2DStyle pointStyle;
-    pointStyle.pointSize = PRPDConstants::POINT_SIZE;
-    m_pointRenderer->setStyle(pointStyle);
-    m_pointRenderer->initialize();
+    m_pointRenderer = std::make_unique<PRPDRenderer>();
+    if (!m_pointRenderer->initialize()) m_pointRenderer.reset();
+    m_pointCoordinatesDirty = true;
     m_pointDataDirty = true;
     m_staticRenderers.clear();
     m_staticUploadDirty = true;
@@ -93,45 +91,24 @@ void PRPDChart::paintGLObjects() {
 
     if (renderOptions().data && m_pointRenderer && !m_activeCells.empty()) {
         auto timing = measureRenderStage(RenderStage::Data);
-        const bool uploadInstanceData = m_pointDataDirty;
-        if (m_pointDataDirty) {
-            if (m_pointCoordinatesDirty) {
-                m_phasePositions.resize(static_cast<size_t>(m_phasePoints));
-                for (int i = 0; i < m_phasePoints; ++i) {
-                    const double phase = CyclePhase::samplePhase(i, m_phasePoints, m_phaseMin, m_phaseMax);
-                    m_phasePositions[static_cast<size_t>(i)] = mapPhaseToGL(phase);
-                }
-                for (BinIndex bin = 0; bin < PRPDConstants::AMPLITUDE_BINS; ++bin) {
-                    m_binPositions[bin] = mapAmplitudeToGL(getBinCenterAmplitude(bin));
-                }
-                m_pointCoordinatesDirty = false;
-            }
-            if (m_colorMaxFrequency != m_maxFrequency) {
-                for (int frequency = 1; frequency <= m_maxFrequency; ++frequency) {
-                    m_frequencyColors[frequency] = calculateColor(frequency);
-                }
-                m_colorMaxFrequency = m_maxFrequency;
-            }
-            m_pointTransforms.resize(m_activeCells.size());
-            for (size_t i = 0; i < m_activeCells.size(); ++i) {
-                const size_t cell = m_activeCells[i];
-                const size_t phase = cell / PRPDConstants::AMPLITUDE_BINS;
-                const size_t bin = cell % PRPDConstants::AMPLITUDE_BINS;
-                auto& transform = m_pointTransforms[i];
-                transform.position = QVector2D(m_phasePositions[phase], m_binPositions[bin]);
-                transform.color = m_frequencyColors[m_frequencyTable[phase][bin]];
-            }
+        syncPointCounts();
+        if (m_pointCoordinatesDirty) {
+            for (BinIndex bin = 0; bin < PRPDConstants::AMPLITUDE_BINS; ++bin)
+                m_binPositions[bin] = mapAmplitudeToGL(getBinCenterAmplitude(bin));
         }
         // 旧文字路径在 QPainter::end() 后关闭混合和深度测试，PRPD 点直接覆盖。
         // 文字缓存会开启混合，必须在点层明确设置状态，避免缓存开关改变点的颜色。
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
-        m_pointRenderer->drawInstanced(camera().getProjectionMatrix(), camera().getViewMatrix(),
-                                      m_pointTransforms, -1.0f, uploadInstanceData);
+        const auto view = camera();
+        if (m_pointRenderer->draw(view.getProjectionMatrix(), view.getViewMatrix(), m_activeCells, m_phasePoints,
+                                  m_binPositions, m_maxFrequency, m_pointDataDirty, m_pointCoordinatesDirty)) {
+            m_pointDataDirty = false;
+            m_pointCoordinatesDirty = false;
+        }
         // 后续参考线继续使用自身颜色的透明度。
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        m_pointDataDirty = false;
     }
 
     if (renderOptions().referenceLines && hasVisibleAmplitudeLines()) {
@@ -237,8 +214,10 @@ void PRPDChart::addCycleData(const std::vector<float>& cycleData) {
         return;
     }
 
-    m_rangeWindow.append(cycleData);
-    updateRangeFromWindow();
+    if (m_rangeMode != RangeMode::Fixed) {
+        m_rangeWindow.append(cycleData);
+        updateRangeFromWindow();
+    }
     const auto [newDisplayMin, newDisplayMax] = getCurrentRange();
 
     const bool full = m_cycleBuffer.data.size() == PRPDConstants::MAX_CYCLES;
@@ -276,50 +255,64 @@ void PRPDChart::addCycleData(const std::vector<float>& cycleData) {
 void PRPDChart::changeFrequency(int phaseIdx, BinIndex binIdx, int delta) {
     // NaN/Inf 不参与统计，也不能作为数组下标。
     if (binIdx >= PRPDConstants::AMPLITUDE_BINS) return;
-    int& frequency = m_frequencyTable[phaseIdx][binIdx];
-    const int oldFrequency = frequency;
+    const auto cell = static_cast<size_t>(phaseIdx) * PRPDConstants::AMPLITUDE_BINS + binIdx;
+    auto& slot = m_activeCellPositions[cell];
+    const int oldFrequency = m_frequencyTable[cell];
+    const int frequency = oldFrequency + delta;
+    m_frequencyTable[cell] = static_cast<uint16_t>(frequency);
     if (oldFrequency > 0) --m_frequencyCounts[oldFrequency];
-    frequency += delta;
     if (frequency > 0) ++m_frequencyCounts[frequency];
 
-    const size_t cell = static_cast<size_t>(phaseIdx) * PRPDConstants::AMPLITUDE_BINS + binIdx;
     if (oldFrequency == 0) {
-        m_activeCellPositions[cell] = m_activeCells.size();
-        m_activeCells.push_back(cell);
+        slot = static_cast<uint32_t>(m_activeCells.size());
+        m_activeCells.push_back({static_cast<uint32_t>(phaseIdx), binIdx, static_cast<uint16_t>(frequency)});
     } else if (frequency == 0) {
-        const size_t position = m_activeCellPositions[cell];
-        const size_t lastCell = m_activeCells.back();
-        m_activeCells[position] = lastCell;
-        m_activeCellPositions[lastCell] = position;
+        const Cell last = m_activeCells.back();
+        m_activeCells[slot] = last;
+        m_activeCellPositions[static_cast<size_t>(last.phase) * PRPDConstants::AMPLITUDE_BINS + last.bin] = slot;
         m_activeCells.pop_back();
-        m_activeCellPositions[cell] = std::numeric_limits<size_t>::max();
+    } else if (!m_refreshAllCounts) {
+        m_dirtyCells.push_back(static_cast<uint32_t>(cell));
+        if (m_dirtyCells.size() >= m_activeCells.size()) m_refreshAllCounts = true;
     }
     m_maxFrequency = std::max(m_maxFrequency, frequency);
     m_pointDataDirty = true;
 }
 
-void PRPDChart::clearFrequencyTable() {
-    for (auto& phaseRow : m_frequencyTable) {
-        std::fill(phaseRow.begin(), phaseRow.end(), 0);
+// 频数变化先记在连续的表中，绘制前再同步到对应顶点。隐藏或批量送数时最多记一张图的格数。
+void PRPDChart::syncPointCounts() {
+    if (m_refreshAllCounts) {
+        for (auto& point : m_activeCells)
+            point.count = m_frequencyTable[point.phase * PRPDConstants::AMPLITUDE_BINS + point.bin];
+    } else {
+        for (const auto index : m_dirtyCells) {
+            if (const auto count = m_frequencyTable[index]) m_activeCells[m_activeCellPositions[index]].count = count;
+        }
     }
+    m_refreshAllCounts = false;
+    m_dirtyCells.clear();
+}
+
+void PRPDChart::clearFrequencyTable() {
     m_maxFrequency = 0;
     m_frequencyCounts.fill(0);
     m_activeCells.clear();
-    m_activeCellPositions.assign(static_cast<size_t>(m_phasePoints) * PRPDConstants::AMPLITUDE_BINS,
-                                 std::numeric_limits<size_t>::max());
+    m_refreshAllCounts = true;
+    m_dirtyCells.clear();
+    m_frequencyTable.assign(static_cast<size_t>(m_phasePoints) * PRPDConstants::AMPLITUDE_BINS, 0);
+    m_activeCellPositions.resize(m_frequencyTable.size());
     m_frequencyTableDirty = false;
     m_pointCoordinatesDirty = true;
-    m_colorMaxFrequency = -1;
     m_pointDataDirty = true;
 }
 
-QVector4D PRPDChart::calculateColor(int frequency) const {
-    float intensity  = static_cast<float>(frequency) / m_maxFrequency;
-    float hue        = 240.0f - intensity * 240.0f;
-    float saturation = 1.0f;
-    float value      = 0.8f + intensity * 0.2f;
-    float alpha      = 0.6f + intensity * 0.4f;
-    return hsvToRgb(hue, saturation, value, alpha);
+void PRPDChart::restoreRangeWindow() {
+    if (m_rangeMode != RangeMode::Fixed) return;
+    m_rangeWindow.clear();
+    const auto& cycles = m_cycleBuffer.data;
+    // 从当前环形队首恢复顺序，后续出窗的周期与极值队列一一对应。
+    for (size_t i = 0; i < cycles.size(); ++i)
+        m_rangeWindow.append(cycles[(m_cycleBuffer.currentIndex + i) % cycles.size()]);
 }
 
 // ==================== 量程设置 API 实现 ====================
@@ -340,6 +333,7 @@ void PRPDChart::setFixedRange(float min, float max) {
 void PRPDChart::setAutoRange(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAutoRange")) return;
     const auto seed = getCurrentRange();
+    restoreRangeWindow();
     m_rangeMode = RangeMode::Auto;
     m_dynamicRange.setConfig(config);
     m_dynamicRange.setInitialRange(seed.first, seed.second);
@@ -357,6 +351,7 @@ void PRPDChart::setAdaptiveRange(float initialMin, float initialMax, const Dynam
         qWarning() << "PRPD 初始量程端点必须为有限数值";
         return;
     }
+    restoreRangeWindow();
     m_rangeMode     = RangeMode::Adaptive;
     m_configuredMin = range.first;
     m_configuredMax = range.second;
@@ -775,8 +770,13 @@ void PRPDChart::setPhasePoint(int phasePoint) {
     }
 
     // 先分配成功再切换配置，旧周期不能按新的相位长度读取。
-    FrequencyTable frequencyTable(static_cast<size_t>(phasePoint));
-    m_frequencyTable.swap(frequencyTable);
+    if (phasePoint > std::numeric_limits<int>::max() / (PRPDConstants::AMPLITUDE_BINS * sizeof(Cell))) {
+        qWarning() << "PRPD 频数表超出单个 OpenGL 缓冲区支持的范围";
+        return;
+    }
+    const auto cells = static_cast<size_t>(phasePoint) * PRPDConstants::AMPLITUDE_BINS;
+    m_frequencyTable.reserve(cells);
+    m_activeCellPositions.reserve(cells);
     m_phasePoints = phasePoint;
     resetData();
 }

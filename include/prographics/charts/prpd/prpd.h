@@ -18,6 +18,7 @@ namespace ProGraphics {
 
     class Line2D;
     class Point2D;
+    class PRPDRenderer;
 
     /**
      * @brief PRPD 幅值轴方向的水平参考线（纯几何：给定幅值处的横线，与业务语义无关）。
@@ -229,7 +230,6 @@ namespace ProGraphics {
             m_cycleBuffer.binIndices.clear();
             m_cycleBuffer.currentIndex = 0;
             m_cycleBuffer.isFull = false;
-            m_pointTransforms.clear();
             clearFrequencyTable();
 
             m_rangeWindow.clear();
@@ -314,7 +314,13 @@ namespace ProGraphics {
         // ==================== 内部数据结构 ====================
 
         using BinIndex = uint16_t;
-        using FrequencyTable = std::vector<std::array<int, PRPDConstants::AMPLITUDE_BINS>>;
+        friend class PRPDRenderer;
+        struct Cell {
+            uint32_t phase;
+            BinIndex bin;
+            uint16_t count;
+        };
+        static_assert(PRPDConstants::MAX_CYCLES <= UINT16_MAX && sizeof(Cell) == 8);
 
         struct CycleBuffer {
             std::vector<std::vector<float> > data;
@@ -341,24 +347,22 @@ namespace ProGraphics {
         CountColorLegend* m_staticLegend = nullptr;
         QLabel* m_staticEmptyLabel = nullptr;
         RangeWindow m_rangeWindow{PRPDConstants::MAX_CYCLES};
-        FrequencyTable m_frequencyTable = FrequencyTable(PRPDConstants::PHASE_POINTS);
-        std::vector<size_t> m_activeCells;
-        std::vector<size_t> m_activeCellPositions;
+        std::vector<uint16_t> m_frequencyTable;
+        std::vector<Cell> m_activeCells;
+        std::vector<uint32_t> m_activeCellPositions;
+        std::vector<uint32_t> m_dirtyCells;
+        bool m_refreshAllCounts = true;
         std::array<int, PRPDConstants::MAX_CYCLES + 1> m_frequencyCounts{};
         int m_maxFrequency = 0;
         float m_frequencyMin = -75.0f;
         float m_frequencyMax = -30.0f;
         bool m_frequencyTableDirty = false;
 
-        std::vector<Transform2D> m_pointTransforms;
-        std::vector<float> m_phasePositions;
         std::array<float, PRPDConstants::AMPLITUDE_BINS> m_binPositions{};
-        std::array<QVector4D, PRPDConstants::MAX_CYCLES + 1> m_frequencyColors;
-        int m_colorMaxFrequency = -1;
         bool m_pointCoordinatesDirty = true;
         bool m_pointDataDirty = true;
 
-        std::unique_ptr<Point2D> m_pointRenderer;
+        std::unique_ptr<PRPDRenderer> m_pointRenderer;
 
         std::vector<AmplitudeLine>              m_amplitudeLineSpecs;
         std::vector<std::unique_ptr<Line2D>> m_amplitudeLineDrawers;
@@ -413,6 +417,7 @@ namespace ProGraphics {
         void clearFrequencyTable();
 
         void changeFrequency(int phaseIdx, BinIndex binIdx, int delta);
+        void syncPointCounts();
 
         float mapPhaseToGL(double phase) const;
 
@@ -422,7 +427,7 @@ namespace ProGraphics {
 
         float getBinCenterAmplitude(BinIndex binIndex) const;
 
-        QVector4D calculateColor(int frequency) const;
+        void restoreRangeWindow();
 
         void forceUpdateRange();
 

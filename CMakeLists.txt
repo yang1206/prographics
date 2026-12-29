@@ -292,4 +292,11 @@ if (PROGRAPHICS_BUILD_TESTS)
     target_link_libraries(ProGraphicsPRPSLayoutTests PRIVATE ProGraphics::ProGraphics)
     add_test(NAME ProGraphics.PRPSLayout COMMAND ProGraphicsPRPSLayoutTests)
     set_tests_properties(ProGraphics.PRPSLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Manual, hardware-dependent measurement. Keep it outside the pass/fail test suite.
+    add_executable(ProGraphicsBenchmark EXCLUDE_FROM_ALL tests/chart_benchmark.cpp)
+    target_link_libraries(ProGraphicsBenchmark PRIVATE ProGraphics::ProGraphics)
+    if(MSVC)
+        target_compile_options(ProGraphicsBenchmark PRIVATE /utf-8)
+    endif()
 endif ()

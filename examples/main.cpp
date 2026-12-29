@@ -25,6 +25,7 @@ int main(int argc, char *argv[]) {
     parser.addOption({"stress-preset", "自动压测预设：daily、dense、steady、range。", "预设", "daily"});
     parser.addOption({"stress-warmup", "自动压测预热秒数，范围 1～60。", "秒数", "10"});
     parser.addOption({"stress-duration", "自动压测计时秒数，范围 1～3600。", "秒数", "60"});
+    parser.addOption({"stress-adaptive", "自动压测时开启 PRPS 自适应布局。"});
     parser.process(a);
     if (parser.isSet("line") || parser.isSet("line-auto")) {
         std::unique_ptr<QWidget> window(parser.isSet("line-auto") ? createLineChartDemo(0x5eed1234u) : createLineChartDemo());
@@ -55,7 +56,8 @@ int main(int argc, char *argv[]) {
         window.show();
         if (parser.isSet("stress-auto")) {
             QTimer::singleShot(0, &window, [&window, warmup, duration, presetIndex, &parser] {
-                window.startAutomatically(warmup, duration, parser.value("stress-auto"), presetIndex);
+                window.startAutomatically(warmup, duration, parser.value("stress-auto"), presetIndex,
+                                          parser.isSet("stress-adaptive"));
             });
         }
         return QApplication::exec();
