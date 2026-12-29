@@ -2,6 +2,7 @@
 #include "linear_ticks_p.h"
 #include <QKeyEvent>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QOpenGLContext>
@@ -261,7 +262,24 @@ struct LineChart::Layout {
     bool valid=false,updating=false;
 };
 
+namespace {
+// 同一轮布局的各子图共用绘制设备和刻度字体。横纵轴独立，允许仅联动一轴。
+struct TickMeasurements {
+    using Key=QPair<QPair<double,double>,double>; // 量程和轴长（逻辑像素）
+    QHash<Key,QVector<AxisTicks::Tick>> ticks;
+    QHash<QString,QRect> bounds;
+
+    QRect measure(const QFontMetrics& font,const QString& text) {
+        auto it=bounds.constFind(text);
+        if (it!=bounds.cend()) return it.value();
+        return bounds.insert(text,font.boundingRect(text)).value();
+    }
+};
+struct PlotMeasurements { TickMeasurements x,y; };
+}
+
 struct LineChart::Panels {
+    PlotMeasurements measurements;
     QVector<double> rows,columns;
     QVector<Layout> items;
     Qt::Orientations linked=Qt::Horizontal;
@@ -542,11 +560,19 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         for(const auto& tick:ticks.values) result.append({float((tick.value-range.min)/(range.max-range.min)),tick.text});
         return result;
     };
-    const auto prune=[](QVector<AxisTicks::Tick> ticks,double pixels,const QFontMetrics& metrics,bool vertical) {
+    PlotMeasurements local;
+    auto& measurements=m_panels?m_panels->measurements:local;
+    const auto locateAxis=[&](TickMeasurements& cache,Range range,double pixels,const QFontMetrics& metrics,bool vertical) {
+        const TickMeasurements::Key key{{range.min,range.max},pixels};
+        const auto found=cache.ticks.constFind(key);
+        if (found!=cache.ticks.cend()) return found.value();
+        auto ticks=convert(detail::linearTicks(range.min,range.max,pixels,vertical,[&](const QString& text) {
+            return (vertical?metrics.height():cache.measure(metrics,text).width())+4.0;
+        }),range);
         while(ticks.size()>1) {
             double end=-std::numeric_limits<double>::infinity(); bool overlap=false;
             for(const auto& tick:ticks) {
-                const auto bounds=metrics.boundingRect(tick.text);
+                const auto bounds=cache.measure(metrics,tick.text);
                 const double extent=vertical?bounds.height():bounds.width(),center=tick.position*pixels;
                 if(center-extent/2<end+4) { overlap=true; break; }
                 end=center+extent/2;
@@ -555,16 +581,13 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
             QVector<AxisTicks::Tick> fewer; for(qsizetype i=0;i<ticks.size();i+=2) fewer.append(ticks[i]);
             ticks=std::move(fewer);
         }
+        cache.ticks.insert(key,ticks);
         return ticks;
     };
     QVector<AxisTicks::Tick> xs,ys;
     const auto locate=[&](QRectF plot) {
-        xs=showX?prune(convert(detail::linearTicks(xRange.min,xRange.max,plot.width(),false,[&](const QString& text) {
-            return xMetrics.boundingRect(text).width()+4.0;
-        }),xRange),plot.width(),xMetrics,false):QVector<AxisTicks::Tick>{};
-        ys=showY?prune(convert(detail::linearTicks(yRange.min,yRange.max,plot.height(),true,[&](const QString&) {
-            return yMetrics.height()+4.0;
-        }),yRange),plot.height(),yMetrics,true):QVector<AxisTicks::Tick>{};
+        xs=showX?locateAxis(measurements.x,xRange,plot.width(),xMetrics,false):QVector<AxisTicks::Tick>{};
+        ys=showY?locateAxis(measurements.y,yRange,plot.height(),yMetrics,true):QVector<AxisTicks::Tick>{};
     };
     const auto applyMargins=[&](QMarginsF margins) {
         if (m_panels) return QRectF(QPointF(),extent).marginsRemoved(margins);
@@ -580,11 +603,11 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     double xWidth=0,xHeight=0,yWidth=0,yHeight=0,xRow=gap,xTitleRow=gap;
     for(int pass=0;pass<8;++pass) {
         const auto plot=applyMargins(margins); locate(plot);
-        for(const auto& tick:xs) { const auto box=xMetrics.boundingRect(tick.text); xWidth=std::max(xWidth,double(box.width())); xHeight=std::max(xHeight,double(box.height())); }
-        for(const auto& tick:ys) { const auto box=yMetrics.boundingRect(tick.text); yWidth=std::max(yWidth,double(box.width())); yHeight=std::max(yHeight,double(box.height())); }
+        for(const auto& tick:std::as_const(xs)) { const auto box=measurements.x.measure(xMetrics,tick.text); xWidth=std::max(xWidth,double(box.width())); xHeight=std::max(xHeight,double(box.height())); }
+        for(const auto& tick:std::as_const(ys)) { const auto box=measurements.y.measure(yMetrics,tick.text); yWidth=std::max(yWidth,double(box.width())); yHeight=std::max(yHeight,double(box.height())); }
         xRow=gap;
-        if(showY) for(const auto& tick:xs)
-            if(tick.position*plot.width()-xMetrics.boundingRect(tick.text).width()/2.0 < -gap)
+        if(showY) for(const auto& tick:std::as_const(xs))
+            if(tick.position*plot.width()-measurements.x.measure(xMetrics,tick.text).width()/2.0 < -gap)
                 xRow=std::max(xRow,yHeight/2+4); // 两轴在左下角相遇时，也给文字外框留出间距。
         xTitleRow=showX?xRow+xHeight+nameGap:gap;
         if(showY && plot.width()<xNameWidth+2*gap) xTitleRow=std::max(xTitleRow,yHeight/2+4);
@@ -628,8 +651,8 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         add(xName,xNameFont,cfg.names.x.style.color,{center,plot.bottom()+xTitleRow},Qt::AlignHCenter|Qt::AlignTop);
     }
     QVector<AxisTicks::Tick> visibleX,visibleY;
-    for(const auto& tick:xs) if(add(tick.text,xFont,cfg.ticks.x.style.color,{plot.left()+tick.position*plot.width(),plot.bottom()+xRow},Qt::AlignHCenter|Qt::AlignTop)) visibleX.append(tick);
-    for(const auto& tick:ys) if(add(tick.text,yFont,cfg.ticks.y.style.color,{plot.left()-gap,plot.bottom()-tick.position*plot.height()},Qt::AlignRight|Qt::AlignVCenter)) visibleY.append(tick);
+    for(const auto& tick:std::as_const(xs)) if(add(tick.text,xFont,cfg.ticks.x.style.color,{plot.left()+tick.position*plot.width(),plot.bottom()+xRow},Qt::AlignHCenter|Qt::AlignTop)) visibleX.append(tick);
+    for(const auto& tick:std::as_const(ys)) if(add(tick.text,yFont,cfg.ticks.y.style.color,{plot.left()-gap,plot.bottom()-tick.position*plot.height()},Qt::AlignRight|Qt::AlignVCenter)) visibleY.append(tick);
     if (m_panels) {
         layout.plot=plot;
         layout.xs=std::move(visibleX); layout.ys=std::move(visibleY);
@@ -779,6 +802,7 @@ bool LineChart::maximizePanel(int index) {
 
 void LineChart::layoutPanels() {
     auto& panels=*m_panels;
+    QScopedValueRollback<PlotMeasurements> scope(panels.measurements,{});
     const auto edges=[](const QVector<double>& weights,int length) {
         QVector<int> result{0};
         double sum=0;

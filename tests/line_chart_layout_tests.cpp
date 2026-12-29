@@ -59,6 +59,40 @@ QVector<Chart::Series> waveforms() {
     }
     return result;
 }
+void checkLinkedPanelLabels() {
+    LayoutProbe grid;
+    grid.resize(1200,600);
+    CHECK(grid.setPanelGrid(2,2));
+    const auto data=waveforms().first(4);
+    CHECK(grid.setSeries(data));
+    grid.setLinkedAxes(Qt::Horizontal);
+    for(int i=0;i<4;++i) CHECK(grid.setPanelRange(i,{0,400},{-1.0-i,1.0+i}));
+    for(int size:{10,16}) {
+        auto cfg=grid.config();
+        cfg.ticks.x.style.fontSize=size;
+        cfg.ticks.y.style.italic=true;
+        grid.setConfig(cfg);
+        CHECK(grid.setPanelRange(0,{0.25,399.25},{-1,1}));
+        const auto shared=grid.labels();
+        qsizetype index=0;
+        for(int i=0;i<4;++i) {
+            LayoutProbe cell;
+            cell.resize(600,300);
+            cell.setConfig(cfg);
+            CHECK(cell.setPanelGrid(1,1) && cell.setSeries({data[i]}));
+            CHECK(cell.setPanelRange(0,{0.25,399.25},{-1.0-i,1.0+i}));
+            const QPointF offset(i%2*600,i/2*300);
+            CHECK(cell.panelPlotRect(0).translated(offset)==grid.panelPlotRect(i));
+            for(const auto& label:cell.labels()) {
+                CHECK(index<shared.size());
+                const auto& actual=shared[index++];
+                CHECK(actual.text==label.text && actual.bounds==label.bounds && actual.baseline==label.baseline+offset);
+                CHECK(actual.color==label.color && actual.font==label.font);
+            }
+        }
+        CHECK(index==shared.size() && index>0);
+    }
+}
 template<class T> void legacyCapture(const QString& directory,const QString& name) {
     T chart; chart.resize(800,450); auto options=chart.renderOptions(); options.data=false; options.referenceLines=false;
     chart.setRenderOptions(options); chart.show(); settle();
@@ -70,6 +104,7 @@ int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
+    checkLinkedPanelLabels();
     if(argc>1) {
         const QString directory=QString::fromLocal8Bit(argv[1]); CHECK(QDir().mkpath(directory)); QJsonArray observations;
         struct Case { const char* name; QSize size; int font; Chart::Range x,y; };
