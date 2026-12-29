@@ -878,7 +878,7 @@ std::optional<QPointF> LineChart::mapFromPanel(int i,QPointF value) const {
 }
 
 void LineChart::setTimeCursor(std::optional<double> x) {
-    if (!m_panels) return;
+    if (!m_panels || m_panels->time==x) return;
     m_panels->time=x;
     updateOverlay();
 }
@@ -1028,8 +1028,15 @@ void LineChart::mouseMoveEvent(QMouseEvent* e) {
         setViewRangeAt(m_x,m_y,e->position(),m_pressData,m_dragAxes);
         e->accept(); return;
     }
-    m_hover=m_hoverEnabled?sampleAt(*m_hoverPosition):std::nullopt;
-    updateOverlay(); Coordinate2D::mouseMoveEvent(e);
+    // 读数框锚定采样点。保留最新鼠标位置供换帧重新命中，读数变化时才重绘。
+    const auto hit=m_hoverEnabled?sampleAt(*m_hoverPosition):std::nullopt;
+    if (hit.has_value()!=m_hover.has_value() ||
+        (hit && (hit->seriesId!=m_hover->seriesId || hit->index!=m_hover->index ||
+                 hit->x!=m_hover->x || hit->y!=m_hover->y))) {
+        m_hover=hit;
+        updateOverlay();
+    }
+    Coordinate2D::mouseMoveEvent(e);
 }
 void LineChart::mouseReleaseEvent(QMouseEvent* e) {
     if (m_panels) {
