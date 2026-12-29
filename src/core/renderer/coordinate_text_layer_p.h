@@ -57,7 +57,8 @@ public:
                     texture->setMinMagFilters(QOpenGLTexture::Nearest,QOpenGLTexture::Nearest);
                     texture->setWrapMode(QOpenGLTexture::ClampToEdge); m_texture=std::move(texture);
                 }
-                m_texture->setData(QOpenGLTexture::RGBA,QOpenGLTexture::UInt8,image.constBits());
+                m_texture->setData(0,0,0,image.width(),m_atlas.usedHeight(),1,
+                                   QOpenGLTexture::RGBA,QOpenGLTexture::UInt8,image.constBits());
                 m_vertices.reserve(m_atlas.quads().size()*6);
                 for(const auto& quad:m_atlas.quads()) {
                     const auto& target=quad.targetPixels; const auto& source=quad.sourcePixels;
