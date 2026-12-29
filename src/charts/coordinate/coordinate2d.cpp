@@ -4,6 +4,7 @@
 
 #include "prographics/charts/coordinate/coordinate2d.h"
 #include "core/renderer/coordinate_text_layer_p.h"
+#include "tick_reuse_p.h"
 
 namespace ProGraphics {
   const char *Coordinate2D::vertexShaderSource = R"(
@@ -614,7 +615,6 @@ namespace ProGraphics {
   void Coordinate2D::updateTickSystem() {
     updateCoordinateLayout();
     if (!m_tickSystem) return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisTicks::Config tickConfig;
     tickConfig.size = m_config.size;
@@ -638,6 +638,8 @@ namespace ProGraphics {
       tickConfig.z.visible = false;
     }
 
+    if (canReuseGeneratedTicks(m_tickSystem->config(), tickConfig)) return;
+    if (m_textLayer) m_textLayer->invalidate();
     m_tickSystem->setConfig(tickConfig);
   }
 } // namespace ProGraphics
