@@ -32,6 +32,10 @@ namespace ProGraphics {
   }
 
   void TextRenderer::removeLabel(Label *label) {
+    if (!m_labels.empty() && m_labels.back().get() == label) {
+      m_labels.pop_back();
+      return;
+    }
     auto it =
         std::find_if(m_labels.begin(), m_labels.end(),
                      [label](const auto &ptr) { return ptr.get() == label; });
