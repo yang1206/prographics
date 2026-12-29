@@ -282,40 +282,26 @@ namespace ProGraphics {
     m_batchRenderer->begin();
 
     // 添加所有可见的网格线到批处理中
-    for (const auto &line: m_xyGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
+    // 每条线只有两个端点，按原叠色顺序先写三面网格，再写正弦波。
+    const auto groups = {&m_xyGridLines, &m_xzGridLines, &m_yzGridLines,
+                         &m_xySineWaveLines, &m_xzSineWaveLines, &m_yzSineWaveLines};
+    size_t capacity = 0;
+    for (const auto* group : groups) capacity += group->size();
+    std::vector<float> vertices;
+    vertices.reserve(capacity * 2 * 7);
+    for (const auto* group : groups) {
+      for (const auto& line : *group) {
+        if (!line->isVisible()) continue;
+        const auto& a = line->start();
+        const auto& b = line->end();
+        const auto c = line->color();
+        vertices.insert(vertices.end(), {
+            a.x(), a.y(), a.z(), c.x(), c.y(), c.z(), c.w(),
+            b.x(), b.y(), b.z(), c.x(), c.y(), c.z(), c.w()});
       }
     }
-
-    for (const auto &line: m_xzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-
-    for (const auto &line: m_yzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-
-    // 后渲染正弦波
-    for (const auto &line: m_xySineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-    for (const auto &line: m_xzSineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-    for (const auto &line: m_yzSineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
+    if (!vertices.empty())
+      m_batchRenderer->add(vertices, static_cast<int>(vertices.size() / 7), GL_LINES);
 
     m_batchRenderer->end();
     m_batchDirty = false;
