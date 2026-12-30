@@ -256,6 +256,7 @@ struct LineChart::Layout {
     int dpiX=0,dpiY=0;
     QFont appFont;
     QVector<TextRenderer::ScreenLabel> labels;
+    qsizetype yTitleIndex=-1;
     QRect cell;
     QRectF plot;
     QVector<AxisTicks::Tick> xs,ys;
@@ -517,11 +518,11 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     // 工具栏样式和按钮的实际尺寸会随宿主及 DPI 变化，不能只按字体估算高度。
     if (legend) legend->setTextColor(current.ticks.x.style.color);
     const int legendHeight=legend ? legend->sizeHint().height() : 0;
-    const auto sameStyle=[](const TextRenderer::TextStyle& a,const TextRenderer::TextStyle& b) {
-        return a.fontFamily==b.fontFamily && a.fontSize==b.fontSize && a.bold==b.bold && a.italic==b.italic && a.color==b.color;
+    const auto sameStyle=[](const TextRenderer::TextStyle& a,const TextRenderer::TextStyle& b,bool ignoreColor=false) {
+        return a.fontFamily==b.fontFamily && a.fontSize==b.fontSize && a.bold==b.bold && a.italic==b.italic && (ignoreColor || a.color==b.color);
     };
-    const auto sameName=[&](const AxisName::NameConfig& a,const AxisName::NameConfig& b) {
-        return a.visible==b.visible && a.text==b.text && a.unit==b.unit && sameStyle(a.style,b.style);
+    const auto sameName=[&](const AxisName::NameConfig& a,const AxisName::NameConfig& b,bool ignoreColor=false) {
+        return a.visible==b.visible && a.text==b.text && a.unit==b.unit && sameStyle(a.style,b.style,ignoreColor);
     };
     const auto& old=layout.config;
     const auto appFont=QGuiApplication::font();
@@ -537,7 +538,18 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
        old.grid.xy.minorColor==current.grid.xy.minorColor &&
        old.ticks.x.visible==current.ticks.x.visible && old.ticks.y.visible==current.ticks.y.visible &&
        sameStyle(old.ticks.x.style,current.ticks.x.style) && sameStyle(old.ticks.y.style,current.ticks.y.style) &&
-       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y)) return;
+       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y,bool(m_panels))) {
+        // 通道颜色随数据帧变化时，标题位置和刻度不变。被裁掉的标题没有对应标签。
+        const auto& color=current.names.y.style.color;
+        if (old.names.y.style.color!=color) {
+            layout.config.names.y.style.color=color;
+            if (layout.yTitleIndex>=0) {
+                layout.labels[layout.yTitleIndex].color=color;
+                invalidateCoordinateText();
+            }
+        }
+        return;
+    }
     QScopedValueRollback<bool> guard(layout.updating,true);
     const auto cfg=current;
     if(extent.isEmpty() || !std::isfinite(cfg.size) || cfg.size<=0) { layout.labels.clear(); layout.valid=false; return; }
@@ -653,7 +665,9 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         for(const auto& previous:occupied) if(previous.adjusted(-2,-2,2,2).intersects(ink)) return false;
         occupied.append(ink); layout.labels.append(label); return true;
     };
-    if(showYName) add(yName,yNameFont,cfg.names.y.style.color,{pad,plot.top()-(showY?std::max(gap,yHeight/2+nameGap):gap)},Qt::AlignLeft|Qt::AlignBottom);
+    layout.yTitleIndex=-1;
+    if(showYName && add(yName,yNameFont,cfg.names.y.style.color,{pad,plot.top()-(showY?std::max(gap,yHeight/2+nameGap):gap)},Qt::AlignLeft|Qt::AlignBottom))
+        layout.yTitleIndex=layout.labels.size()-1;
     if(showXName) {
         const double center=std::clamp(plot.center().x(),pad+xNameWidth/2,w-pad-xNameWidth/2);
         add(xName,xNameFont,cfg.names.x.style.color,{center,plot.bottom()+xTitleRow},Qt::AlignHCenter|Qt::AlignTop);
