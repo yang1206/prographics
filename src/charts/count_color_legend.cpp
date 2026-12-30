@@ -10,7 +10,12 @@ CountColorLegend::CountColorLegend(QWidget* parent) : QWidget(parent) {
     m_ticks = m_scale.ticks();
 }
 void CountColorLegend::setColorScale(const CountColorScale& scale) {
+    // 不同快照可共享同一默认色域。自定义色表仍完整更新，不按近似颜色判断。
+    const bool sameDisplay = m_scale.m_options.colorTable.empty() && scale.m_options.colorTable.empty() &&
+        m_scale.maximum() == scale.maximum() && m_scale.normalization() == scale.normalization() &&
+        m_scale.label().isNull() == scale.label().isNull() && m_scale.label() == scale.label();
     m_scale = scale;
+    if (sameDisplay) return;
     m_ticks = m_scale.ticks();
     updateGeometry();
     update();
