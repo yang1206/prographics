@@ -4,6 +4,7 @@
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLShaderProgram>
 #include <QOpenGLVertexArrayObject>
+#include <QPointer>
 #include <algorithm>
 #include <deque>
 #include <memory>
@@ -11,6 +12,8 @@
 #include <vector>
 
 namespace ProGraphics {
+  namespace detail { class PrimitiveResources; }
+
   /**
  * @brief OpenGL顶点缓冲区池
  *
@@ -44,6 +47,7 @@ namespace ProGraphics {
     void cleanup(); // 清理所有缓冲区
 
   private:
+    friend class detail::PrimitiveResources;
     VertexBufferPool() = default;
 
     ~VertexBufferPool();
@@ -145,6 +149,7 @@ namespace ProGraphics {
 
     std::vector<BatchItem> m_items;
     std::vector<DrawRange> m_drawRanges;
+    QPointer<detail::PrimitiveResources> m_resources;
     QOpenGLBuffer m_batchVBO;
     QOpenGLVertexArrayObject m_batchVAO;
     Primitive2DStyle m_style;
@@ -295,10 +300,7 @@ namespace ProGraphics {
     void addColoredVertex(std::vector<float> &vertices, const QVector3D &pos,
                           const QVector4D &color) const;
 
-    // 着色器管理
-    void initializeShader();
-
-    void releaseShader();
+    QOpenGLShaderProgram* shaderProgram();
 
     void initializeInstanceBuffer();
 
@@ -317,9 +319,8 @@ namespace ProGraphics {
     bool m_isDirty = true;
     std::vector<float> m_cachedVertices;
 
-    // 共享的着色器程序
-    static std::unique_ptr<QOpenGLShaderProgram> s_shaderProgram;
-    static int s_shaderUsers; // 引用计数
+    // 图元与批次只借用所属上下文的资源。
+    QPointer<detail::PrimitiveResources> m_resources;
 
     QOpenGLBuffer m_instanceVBO; // 实例化缓冲
     bool m_instancedMode = false; // 是否启用实例化模式
