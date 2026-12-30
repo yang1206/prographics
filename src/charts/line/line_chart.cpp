@@ -498,6 +498,15 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         return a.visible==b.visible && a.text==b.text && a.unit==b.unit && sameStyle(a.style,b.style);
     };
     const auto& old=layout.config;
+    // 网格显隐和颜色只影响几何绘制。线宽仍参与下方排版检查，给刻度留出间距。
+    auto& grid=layout.config.grid.xy;
+    const auto& next=current.grid.xy;
+    if (grid.visible!=next.visible || grid.majorColor!=next.majorColor || grid.minorColor!=next.minorColor) {
+        grid.visible=next.visible;
+        grid.majorColor=next.majorColor;
+        grid.minorColor=next.minorColor;
+        layout.gridDirty=true;
+    }
     const auto appFont=QGuiApplication::font();
     if(layout.valid && layout.legendHeight==legendHeight && layout.widgetSize==extent && layout.dpr==devicePixelRatioF() &&
        layout.dpiX==logicalDpiX() && layout.dpiY==logicalDpiY() && layout.appFont==appFont &&
@@ -507,8 +516,6 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
        old.margin.top==current.margin.top && old.margin.bottom==current.margin.bottom &&
        old.axis.x.thickness==current.axis.x.thickness && old.axis.y.thickness==current.axis.y.thickness &&
        old.grid.xy.thickness==current.grid.xy.thickness && old.ticks.enabled==current.ticks.enabled &&
-       old.grid.xy.visible==current.grid.xy.visible && old.grid.xy.majorColor==current.grid.xy.majorColor &&
-       old.grid.xy.minorColor==current.grid.xy.minorColor &&
        old.ticks.x.visible==current.ticks.x.visible && old.ticks.y.visible==current.ticks.y.visible &&
        sameStyle(old.ticks.x.style,current.ticks.x.style) && sameStyle(old.ticks.y.style,current.ticks.y.style) &&
        old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y)) return;
