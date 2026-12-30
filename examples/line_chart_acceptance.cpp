@@ -254,7 +254,7 @@ private:
         chart->setLegendEnabled(true); chart->fitToData(); QApplication::processEvents();
     }
     bool coloredAt(const QImage& image,QPointF logical,QColor color,double radius=2) {
-        const double dpr=chart->devicePixelRatioF();
+        const double dpr=image.devicePixelRatio();
         const QPointF expected=logical*dpr;
         for(int dy=-qCeil(radius*dpr);dy<=qCeil(radius*dpr);++dy)
             for(int dx=-qCeil(radius*dpr);dx<=qCeil(radius*dpr);++dx) {
@@ -468,10 +468,36 @@ private:
                     check(chart->dataUploadBytes() > bytes && near(chart->xRange().max, right) &&
                               chart->series().first().xStart + 20.47 > right,
                           "resume with a fixed viewport");
-                    finish();
+                    densityChecks();
                 });
             });
         });
+    }
+    void densityChecks() {
+        auto* source   = window->findChild<QComboBox*>("lineSource");
+        auto* sampling = window->findChild<QCheckBox*>("lineSampling");
+        check(source && source->count() >= 4 && sampling, "demo provides a million-point data set");
+        if (source && sampling) {
+            source->setCurrentIndex(3);
+            chart->grabFramebuffer();
+            const auto reduced = chart->lastDrawStats();
+            const auto uploads = chart->dataUploadCount();
+            check(sampling->isVisible() && reduced.visibleSamples == 1048576 &&
+                      reduced.drawnSamples < reduced.visibleSamples && reduced.indexUploadBytes > 0,
+                  "dense display retains the full raw data with a reduced draw list");
+            sampling->setChecked(false);
+            chart->grabFramebuffer();
+            const auto full = chart->lastDrawStats();
+            check(full.drawnSamples == 1048576 && chart->dataUploadCount() == uploads,
+                  "switching back to full resolution reuses all samples");
+            sampling->setChecked(true);
+            chart->setXRange({1, 4});
+            chart->grabFramebuffer();
+            const auto zoom = chart->lastDrawStats();
+            check(zoom.visibleSamples > 0 && zoom.drawnSamples == zoom.visibleSamples && zoom.indexUploadBytes == 0,
+                  "zooming into the dense demo restores full detail");
+        }
+        finish();
     }
     void interact() {
         const double now=clock.nsecsElapsed()/1e6;

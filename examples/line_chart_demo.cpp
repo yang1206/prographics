@@ -51,9 +51,17 @@ QVector<ProGraphics::LineChart::Series> randomSeries(bool irregular,QRandomGener
 // 窗口内保存原始样本，暂停供数时冻结采样时钟。跟随开关只移动 X 轴，保留缩放后的跨度。
 class RollingFeed {
   public:
-    bool reset(ProGraphics::LineChart& chart) {
-        next = 2048;
-        if (!chart.setSeries(makeLineDemoSeries(false, 0)))
+    bool reset(ProGraphics::LineChart& chart, int samples) {
+        length    = samples;
+        next      = length;
+        auto data = seriesLayout(false);
+        for (int i = 0; i < data.size(); ++i) {
+            auto& y = data[i].y;
+            y.resize(length);
+            for (int j = 0; j < length; ++j)
+                y[j] = sample(i, j);
+        }
+        if (!chart.setSeries(std::move(data)))
             return false;
         chart.fitToData();
         return true;
@@ -61,7 +69,7 @@ class RollingFeed {
 
     bool append(ProGraphics::LineChart& chart, bool follow) {
         if (!chart.sampleCount("CH1"))
-            return reset(chart);
+            return reset(chart, length);
         constexpr int                                step = 32;
         QVector<ProGraphics::LineChart::SampleBatch> batches;
         for (int c = 0; c < 8; ++c) {
@@ -69,13 +77,11 @@ class RollingFeed {
             batch.id = QStringLiteral("CH%1").arg(c + 1);
             batch.y.reserve(step);
             for (int i = 0; i < step; ++i) {
-                const double x    = (next + i) * 0.01;
-                const auto   peak = (next + i) % 2048 == 256 + c * 173;
-                batch.y.append(c * 2.5 + (peak ? 1.8 : 0.45 * std::sin(x * (2 + c * 0.13)) + 0.12 * std::cos(x * 13)));
+                batch.y.append(sample(c, next + i));
             }
             batches.append(std::move(batch));
         }
-        if (!chart.appendSamples(batches, 2048))
+        if (!chart.appendSamples(batches, length))
             return false;
         next += step;
         if (follow) {
@@ -87,7 +93,17 @@ class RollingFeed {
     }
 
   private:
-    qint64 next = 0;
+    double sample(int c, qint64 index) const {
+        const double x      = index * .01;
+        const auto   period = length > 2048 ? 16381 : 2048;
+        if (index % period == 256 + c * 173)
+            return c * 2.5 + 1.8;
+        if (length > 2048 && index % period == 512 + c * 297)
+            return c * 2.5 - 1.4;
+        return c * 2.5 + .45 * std::sin(x * (2 + c * .13)) + .12 * std::cos(x * 13);
+    }
+    int    length = 2048;
+    qint64 next   = 0;
 };
 
 // Submit once, then wait for a swap before generating the next batch.
@@ -171,11 +187,16 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     auto* toolbar=new QHBoxLayout;
     auto* source=new QComboBox; source->setObjectName("lineSource");
     source->addItems({QStringLiteral("等间隔 X · 8 × 2,048 点"),QStringLiteral("非等间隔 X · 8 × 2,048 点"),
-                      QStringLiteral("实时滚动 · 8 × 2,048 点")});
+                      QStringLiteral("实时滚动 · 8 × 2,048 点"),
+                      QStringLiteral("百万点 · 8 × 131,072 点")});
     auto* follow=new QCheckBox(QStringLiteral("跟随最新数据"));
     follow->setObjectName("lineFollow");
     follow->setChecked(true);
     follow->hide();
+    auto* sampling=new QCheckBox(QStringLiteral("按像素保留极值"));
+    sampling->setObjectName("lineSampling");
+    sampling->setChecked(true);
+    sampling->hide();
     auto* axes=new QComboBox; axes->addItems({QStringLiteral("双轴"),QStringLiteral("仅 X"),QStringLiteral("仅 Y")});
     auto* presentation=new QComboBox; presentation->setObjectName("linePresentation");
     presentation->addItems({QStringLiteral("普通布局"),QStringLiteral("宽且较矮"),QStringLiteral("大字号宽图")});
@@ -194,7 +215,7 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     auto* feedToolbar=new QHBoxLayout;
     feedToolbar->addWidget(running); feedToolbar->addWidget(new QLabel(QStringLiteral("生成速度上限:")));
     feedToolbar->addWidget(rate); feedToolbar->addWidget(hover); feedToolbar->addWidget(cursors);
-    feedToolbar->addWidget(follow); feedToolbar->addStretch(); layout->addLayout(feedToolbar);
+    feedToolbar->addWidget(follow); feedToolbar->addWidget(sampling); feedToolbar->addStretch(); layout->addLayout(feedToolbar);
     auto* chart=new DemoLineChart; chart->setObjectName("lineChart"); chart->setMinimumSize(200,120);
     chart->setAxisName('x',QStringLiteral("时间"),QStringLiteral("μs"));
     chart->setAxisName('y',QStringLiteral("幅值"),QStringLiteral("a.u."));
@@ -207,12 +228,12 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     auto generator=std::make_shared<QRandomGenerator>(randomSeed);
     auto rolling=std::make_shared<RollingFeed>();
     auto load=[chart,source,generator,rolling] {
-        if (source->currentIndex()==2) return rolling->reset(*chart);
+        if (source->currentIndex()>=2) return rolling->reset(*chart,source->currentIndex()==3?131072:2048);
         auto batch=randomSeries(source->currentIndex()==1,*generator);
         return chart->setSeries(std::move(batch));
     };
     auto* feed=new LineDemoFeed(chart,[chart,source,follow,rolling,load] {
-        return source->currentIndex()==2 ? rolling->append(*chart,follow->isChecked()) : load();
+        return source->currentIndex()>=2 ? rolling->append(*chart,follow->isChecked()) : load();
     },window);
     QObject::connect(presentation,&QComboBox::currentIndexChanged,window,[window,chart](int index) {
         const int pointSize=index==2?16:10;
@@ -232,10 +253,17 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     QObject::connect(fit,&QPushButton::clicked,chart,[chart] { chart->fitToData(); });
     QObject::connect(clear,&QPushButton::clicked,chart,[chart,running] { running->setChecked(false); chart->clear(); });
     QObject::connect(reload,&QPushButton::clicked,window,load);
-    QObject::connect(source,&QComboBox::currentIndexChanged,window,[chart,load,follow](int index) {
-        follow->setVisible(index==2);
+    const auto setSampling=[chart,source,sampling] {
+        using Mode=ProGraphics::LineChart::SamplingMode;
+        chart->setSamplingMode(source->currentIndex()==3 && sampling->isChecked()?Mode::PixelExtrema:Mode::FullResolution,32);
+    };
+    QObject::connect(sampling,&QCheckBox::toggled,chart,setSampling);
+    QObject::connect(source,&QComboBox::currentIndexChanged,window,[chart,load,follow,sampling,setSampling](int index) {
+        follow->setVisible(index>=2);
+        sampling->setVisible(index==3);
+        setSampling();
         load();
-        if (index!=2) chart->fitToData();
+        if (index<2) chart->fitToData();
     });
     load();
     return window;

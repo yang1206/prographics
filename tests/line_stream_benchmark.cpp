@@ -2,10 +2,13 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QScreen>
 #include <QTimer>
+#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <random>
 #include "prographics/charts/line/line_chart.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -27,6 +30,11 @@ quint64 privateBytes() {
     return 0;
 }
 struct Probe final : LineChart {
+    quint64 paints = 0;
+    void    paintGL() override {
+        LineChart::paintGL();
+        ++paints;
+    }
     void renderSync() {
         paintGL();
         glFinish();
@@ -48,6 +56,138 @@ struct Times {
         std::printf("%s_us p50=%.3f p95=%.3f p99=%.3f\n", label, us(.5), us(.95), us(.99));
     }
 };
+
+// Repaint the same data, then pan/zoom, scroll a ring and link eight panels.
+void densityScenes(Probe& chart, const QStringList& args) {
+    const bool visible = args.contains("--visible");
+    if (args.contains("--extrema"))
+        chart.setSamplingMode(LineChart::SamplingMode::PixelExtrema);
+    const bool    irregular = args.contains("--explicit");
+    const bool    smooth    = args.contains("--smooth");
+    const int     points    = args.contains("--huge") ? 1310720 : 131072;
+    constexpr int warm = 12, frames = 100, channels = 8, step = 64;
+    std::mt19937  random(174);
+    const auto    signal = [&](int i, int j) {
+        const double y = smooth ? std::sin(j * .0009 * (i + 1)) : 2. * random() / random.max() - 1.;
+        return i * 2.5 + (j % 16381 == 0 ? 1.18 : j % 13297 == 0 ? -1.18 : y);
+    };
+    const auto                      time = [&](int j) { return j + (irregular ? .3 * std::sin(j * .013) : 0.); };
+    QVector<LineChart::Series>      data;
+    QVector<LineChart::SampleBatch> next;
+    for (int i = 0; i < channels; ++i) {
+        auto& s = data.emplaceBack();
+        s.id    = QString::number(i);
+        s.y.reserve(points);
+        if (irregular)
+            s.x.reserve(points);
+        for (int j = 0; j < points; ++j) {
+            s.y.append(signal(i, j));
+            if (irregular)
+                s.x.append(time(j));
+        }
+        next.append({s.id});
+    }
+    chart.setAttribute(Qt::WA_DontShowOnScreen, !visible);
+    chart.resize(960, 480);
+    chart.setHoverEnabled(false);
+    check(chart.setViewRange({0, double(points - 1)}, {-1.25, 18.75}), "density view");
+    chart.show();
+    QApplication::processEvents();
+    check(chart.isValid(), "native GL required");
+    chart.makeCurrent();
+    chart.describe();
+    if (visible)
+        chart.doneCurrent();
+    QEventLoop loop;
+    QTimer     timeout;
+    timeout.setSingleShot(true);
+    quint64 before = 0;
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [] { qFatal("No frame swap"); });
+    QObject::connect(&chart, &QOpenGLWidget::frameSwapped, &loop, [&] {
+        if (chart.paints > before)
+            loop.quit();
+    });
+    const auto present = [&] {
+        if (!visible)
+            return chart.renderSync();
+        before = chart.paints;
+        timeout.start(5000);
+        chart.update();
+        loop.exec();
+        timeout.stop();
+    };
+    QElapsedTimer timer;
+    timer.start();
+    check(chart.setSeries(std::move(data)), "initial data");
+    present();
+    std::printf("%s density %s %s %dx%d cold=%.3fms warm=%d frames=%d\n",
+                visible ? "swap" : "glFinish",
+                smooth ? "smooth" : "noise",
+                irregular ? "xy" : "y",
+                channels,
+                points,
+                timer.nsecsElapsed() / 1e6,
+                warm,
+                frames);
+    std::printf(
+        "mode=%s screen_hz=%.2f\n", args.contains("--extrema") ? "extrema" : "full", chart.screen()->refreshRate());
+    const auto measure = [&](const char* scene, auto update) {
+        Times         total;
+        int           exposed = 0;
+        QElapsedTimer elapsed;
+        for (int frame = 0; frame < frames + warm; ++frame) {
+            if (frame == warm)
+                elapsed.start();
+            timer.restart();
+            update(frame);
+            present();
+            if (frame >= warm) {
+                total.ns.append(timer.nsecsElapsed());
+                if (visible && chart.windowHandle() && chart.windowHandle()->isExposed())
+                    ++exposed;
+            }
+        }
+        std::printf("elapsed_ms=%.3f exposed_frames=%d ", elapsed.nsecsElapsed() / 1e6, exposed);
+        const auto stats = chart.lastDrawStats();
+        std::printf("visible=%llu drawn=%llu index_bytes=%llu ",
+                    stats.visibleSamples,
+                    stats.drawnSamples,
+                    stats.indexUploadBytes);
+        total.print(scene);
+        std::fflush(stdout);
+    };
+    measure("fixed", [](int) {});
+    measure("pan", [&](int i) {
+        const double left = points * .25 * i / (frames + warm);
+        check(chart.setXRange({left, left + points * .75}), "pan");
+    });
+    measure("zoom", [&](int i) {
+        const double half = points * (.25 + .21 * std::cos(i * .09));
+        check(chart.setXRange({points * .5 - half, points * .5 + half}), "zoom");
+    });
+    measure("scroll", [&](int frame) {
+        for (int i = 0; i < channels; ++i) {
+            auto& b = next[i];
+            b.y.clear();
+            b.x.clear();
+            for (int j = 0; j < step; ++j) {
+                const int k = points + frame * step + j;
+                b.y.append(signal(i, k));
+                if (irregular)
+                    b.x.append(time(k));
+            }
+        }
+        const double left = (frame + 1) * step;
+        check(chart.appendSamples(next, points) && chart.setXRange({left, left + points - 1}), "scroll");
+    });
+    auto snapshot = chart.series();
+    check(chart.setPanelGrid(4, 2) && chart.setSeries(std::move(snapshot)), "panels");
+    chart.setLinkedAxes(Qt::Horizontal);
+    measure("panels", [&](int i) {
+        const double left = points * .25 * i / (frames + warm) + (frames + warm) * step;
+        check(chart.setPanelRange(0, {left, left + points * .75}, {-1.25, 1.25}), "linked pan");
+    });
+}
 } // namespace
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -61,6 +201,10 @@ int main(int argc, char** argv) {
     const int     count    = args.contains("--large") ? 131072 : 65536;
     constexpr int step = 64, warmup = 30, frames = 200;
     Probe         chart;
+    if (args.contains("--density")) {
+        densityScenes(chart, args);
+        return 0;
+    }
     chart.setAttribute(Qt::WA_DontShowOnScreen, !visible);
     chart.resize(960, 480);
     chart.setHoverEnabled(false);

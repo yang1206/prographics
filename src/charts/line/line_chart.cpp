@@ -1,6 +1,8 @@
 #include "prographics/charts/line/line_chart.h"
 #include "linear_ticks_p.h"
+#include "line_visible_p.h"
 #include "line_stream_p.h"
+#include "pixel_extrema_p.h"
 #include "charts/series_legend_p.h"
 #include "core/renderer/line_width_p.h"
 #include <QKeyEvent>
@@ -34,25 +36,6 @@ LineChart::Range expanded(double lo,double hi,bool padding) {
 }
 QString reading(const LineChart::Sample& s) {
     return QStringLiteral("%1  [%2]  X %3   Y %4").arg(s.seriesId).arg(s.index).arg(number(s.x), number(s.y));
-}
-template<class XAt>
-QPair<int,int> visibleSpan(qsizetype count,double min,double max,XAt xAt) {
-    if(!count || xAt(0)>max || xAt(count-1)<min) return {};
-    if(xAt(0)>=min && xAt(count-1)<=max) return {0,int(count)};
-    const auto bound=[&](double value,bool upper) {
-        qsizetype first=0,last=count;
-        while(first<last) {
-            const qsizetype middle=first+(last-first)/2;
-            const double x=xAt(middle);
-            if(x<value || (upper && x==value)) first=middle+1; else last=middle;
-        }
-        return first;
-    };
-    qsizetype first=bound(min,false),last=bound(max,true);
-    // 保留两侧相邻点，让端点均在范围外的穿越线段也能由 GPU 正确裁剪。
-    if(first>0) --first;
-    if(last<count) ++last;
-    return {int(first),int(last-first)};
 }
 }
 
@@ -147,6 +130,12 @@ struct LineChart::Gpu {
         int stride = 0;
     };
     QVector<Region> regions;
+    struct Sampling {
+        detail::PixelExtrema extrema;
+        QOpenGLBuffer elements{QOpenGLBuffer::IndexBuffer};
+    };
+    std::vector<std::unique_ptr<Sampling>> sampling;
+    bool drawSampled(int i,const Series& s,const detail::LineStream& stream,detail::PixelExtrema::View view,DrawStats& stats);
     GLint origin = -1, span = -1, uniformX = -1, indexOffset = -1;
     int capacity = 0;
     std::vector<std::unique_ptr<Grid>> grids;
@@ -161,6 +150,9 @@ struct LineChart::Data {
     quint64                     uploadedBytes = 0;
     bool                        repack        = true;
     bool                        appended      = false;
+    SamplingMode samplingMode = SamplingMode::FullResolution;
+    int threshold = 64;
+    DrawStats drawStats;
 };
 
 struct LineChart::Layout {
@@ -350,6 +342,23 @@ qsizetype LineChart::sampleCount(const QString& id) const {
 }
 
 quint64 LineChart::dataUploadBytes() const { return m_data->uploadedBytes; }
+
+bool LineChart::setSamplingMode(SamplingMode mode, int threshold) {
+    if (threshold < 4 || (mode != SamplingMode::FullResolution && mode != SamplingMode::PixelExtrema))
+        return false;
+    if (m_data->samplingMode == mode && m_data->threshold == threshold)
+        return true;
+    m_data->samplingMode = mode;
+    m_data->threshold    = threshold;
+    update();
+    return true;
+}
+
+int LineChart::samplingThreshold() const { return m_data->threshold; }
+
+LineChart::SamplingMode LineChart::samplingMode() const { return m_data->samplingMode; }
+
+LineChart::DrawStats LineChart::lastDrawStats() const { return m_data->drawStats; }
 
 bool LineChart::appendSamples(const QVector<SampleBatch>& batches, qsizetype maxSamples) {
     if (QThread::currentThread() != thread() || maxSamples < 0 || batches.size() > m_series.size())
@@ -1302,11 +1311,13 @@ void LineChart::initializeGLObjects() {
         uniform mat4 viewProjection;
         uniform dvec2 origin, uniformX;
         uniform dvec4 span;
-        uniform int indexOffset;
+        uniform ivec2 indexOffset;
         uniform float axisLength, pointSize;
         void main() {
             // 保留原始 double 数据，在减去可视范围起点之后才转成 float。
-            precise double x = uniformX.y > 0.0 ? fma(double(gl_VertexID + indexOffset), uniformX.y, uniformX.x) : xValue;
+            int index = gl_VertexID + indexOffset.x;
+            if (index < 0) index += indexOffset.y;
+            precise double x = uniformX.y > 0.0 ? fma(double(index), uniformX.y, uniformX.x) : xValue;
             dvec2 diff = dvec2(x, yValue) - origin;
             dvec2 relative = span.z > 0.0 ? diff * span.zw : diff / span.xy;
             gl_Position = viewProjection * vec4(vec2(relative) * axisLength, 0, 1);
@@ -1332,6 +1343,44 @@ void LineChart::initializeGLObjects() {
     g.buffer.release(); g.vao.release(); m_data->repack=true;
     m_contextConnection=connect(context(),&QOpenGLContext::aboutToBeDestroyed,this,&LineChart::cleanupGL,Qt::DirectConnection);
 }
+// 原始双精度数据仍在同一个顶点缓冲中，只替换参与绘制的物理下标。
+// 元素缓冲不可用时保留原逐点绘制路径。
+bool LineChart::Gpu::drawSampled(int                        i,
+                                 const Series&              s,
+                                 const detail::LineStream&  stream,
+                                 detail::PixelExtrema::View view,
+                                 DrawStats&                 stats) {
+    auto& slot = sampling[size_t(i)];
+    if (!slot)
+        slot = std::make_unique<Sampling>();
+    auto& indexBuffer = slot->elements;
+    if (!indexBuffer.isCreated()) {
+        if (!indexBuffer.create())
+            return false;
+        indexBuffer.setUsagePattern(QOpenGLBuffer::DynamicDraw);
+    }
+    if (!indexBuffer.bind())
+        return false;
+    const bool  changed  = slot->extrema.update(s, stream, view);
+    const auto& elements = slot->extrema.elements();
+    if (changed) {
+        const int bytes = int(elements.size() * sizeof(quint32));
+        indexBuffer.allocate(elements.constData(), bytes);
+        if (indexBuffer.size() != bytes) {
+            indexBuffer.release();
+            slot.reset();
+            return false;
+        }
+        stats.indexUploadBytes += bytes;
+    }
+    if (s.x.isEmpty())
+        gl.glUniform2i(indexOffset, -int(stream.head), int(s.y.size()));
+    gl.glDrawElements(GL_LINE_STRIP, int(elements.size()), GL_UNSIGNED_INT, nullptr);
+    stats.drawnSamples += elements.size();
+    indexBuffer.release();
+    return true;
+}
+
 bool LineChart::uploadSeries() {
     if (!m_data->repack && !m_data->appended)
         return true;
@@ -1418,6 +1467,13 @@ bool LineChart::uploadSeries() {
     }
     if (mapped && !g.buffer.unmap())
         return false;
+    if (m_data->repack)
+        g.sampling.clear();
+    for (size_t i = 0; i < g.sampling.size(); ++i) {
+        const auto count = m_data->streams.at(qsizetype(i)).pending;
+        if (count && g.sampling[i])
+            g.sampling[i]->extrema.appended(int(count));
+    }
     for (auto& stream : m_data->streams)
         stream.pending = 0;
     m_data->repack   = false;
@@ -1428,11 +1484,14 @@ bool LineChart::uploadSeries() {
 }
 
 void LineChart::paintGLObjects() {
+    m_data->drawStats = {};
     Coordinate2D::paintGLObjects();
     if (!m_gpu || !renderOptions().data) return;
     auto timing=measureRenderStage(RenderStage::Data);
     auto& g=*m_gpu;
     g.vao.bind(); g.buffer.bind();
+    const bool reduce = samplingMode() == SamplingMode::PixelExtrema;
+    if (!reduce && !g.sampling.empty()) g.sampling.clear();
     if (!uploadSeries()) {
         g.buffer.release();
         g.vao.release();
@@ -1458,13 +1517,13 @@ void LineChart::paintGLObjects() {
         const float lineWidth=std::clamp(float(dpr),g.lineWidthRange[0],g.lineWidthRange[1]);
         glLineWidth(lineWidth);
         // 把线宽、单点大小与像素取整纳入边缘余量，保留中心在范围外但仍覆盖绘图区的笔画。
-        const double padding=plot.width()>0 ? (x.max-x.min)/plot.width()*
+        const double padding=plot.width()>0 ? dx/plot.width()*
             (std::max(3*dpr,double(lineWidth))*0.5+1)/dpr : 0;
         for (int i = first; i < end; ++i) {
             const auto& s = m_series.at(i);
             if (!isDrawable(s) || s.y.isEmpty()) continue;
             const auto& stream=m_data->streams.at(i);
-            const auto visible = visibleSpan(s.y.size(), x.min - padding, x.max + padding,
+            const auto visible = detail::visibleSpan(s.y.size(), x.min - padding, x.max + padding,
                                              [&](qsizetype index) { return stream.xAt(s, index); });
             if (!visible.second) continue;
             const auto region=g.regions.at(i);
@@ -1482,12 +1541,24 @@ void LineChart::paintGLObjects() {
             const auto& c = s.color;
             if (c.alphaF()==0.0f) continue;
             g.program.setUniformValue("color", QVector4D(c.redF(), c.greenF(), c.blueF(), c.alphaF()));
+            auto& stats = m_data->drawStats;
+            stats.visibleSamples += visible.second;
+            const double pixels = plot.width() * dpr;
+            if (reduce && pixels > 0 && visible.second > 4 && visible.second > m_data->threshold * pixels) {
+                if (g.sampling.empty())
+                    g.sampling.resize(size_t(m_series.size()));
+                const detail::PixelExtrema::View key{
+                    x.min, x.max, plot.left() * dpr, pixels, visible.first, visible.second};
+                if (g.drawSampled(i, s, stream, key, stats))
+                    continue;
+            }
+            stats.drawnSamples += visible.second;
             // 第一段跨到首点副本，第二段从物理 0 继续，避免断线或把最新点连回最早点。
             const int head = int(stream.head), tail = int(s.y.size()) - head;
             const int stop = visible.first + visible.second;
             if (visible.first < tail) {
                 if (s.x.isEmpty())
-                    g.gl.glUniform1i(g.indexOffset, -head);
+                    g.gl.glUniform2i(g.indexOffset, -head, 0);
                 glDrawArrays(s.y.size() == 1 ? GL_POINTS : GL_LINE_STRIP,
                              visible.first + head,
                              std::min(stop, tail + 1) - visible.first);
@@ -1495,7 +1566,7 @@ void LineChart::paintGLObjects() {
             if (stop > tail) {
                 const int begin = std::max(visible.first, tail);
                 if (s.x.isEmpty())
-                    g.gl.glUniform1i(g.indexOffset, tail);
+                    g.gl.glUniform2i(g.indexOffset, tail, 0);
                 glDrawArrays(GL_LINE_STRIP, begin - tail, stop - begin);
             }
         }

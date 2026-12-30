@@ -76,6 +76,19 @@ public:
     /// 累计写入波形顶点缓冲的字节数，包括环形接缝和上下文重建。
     quint64 dataUploadBytes() const;
 
+    /// 默认逐点绘制。PixelExtrema 只简化高密度下的绘制，拾取和游标始终使用原始点。
+    enum class SamplingMode { FullResolution, PixelExtrema };
+    /// threshold 是每个物理像素列的平均点数门槛，必须至少为 4。超过门槛才启用简化。
+    bool setSamplingMode(SamplingMode mode, int threshold = 64);
+    SamplingMode samplingMode() const;
+    int samplingThreshold() const;
+    struct DrawStats {
+        quint64 visibleSamples = 0;  ///< 裁剪后候选点数，含边缘邻点。
+        quint64 drawnSamples = 0;    ///< 实际绘制的采样点数，不重复计算环形接缝。
+        quint64 indexUploadBytes = 0; ///< 本帧额外写入的绘制索引字节数。
+    };
+    DrawStats lastDrawStats() const;
+
     /// 开启行优先子图模式。每个位置对应 setSeries 的一条序列，空 y 清空该区。
     /// 空布局恢复普通模式。切换布局清空数据。
     bool setPanelGrid(int rows, int columns);
