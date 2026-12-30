@@ -523,12 +523,10 @@ float PRPDChart::mapAmplitudeToGL(float amplitude) const {
         (static_cast<double>(displayMax) - displayMin) * PRPDConstants::GL_AXIS_LENGTH);
 }
 
-QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const {
-    const float w = std::max(1, width());
-    const float h = std::max(1, height());
+namespace {
+QVector3D unprojectPoint(const QPoint& widgetPos, const QMatrix4x4& pv, float w, float h) {
     const float nx = 2.0f * static_cast<float>(widgetPos.x()) / w - 1.0f;
     const float ny = 1.0f - 2.0f * static_cast<float>(widgetPos.y()) / h;
-    const QMatrix4x4 pv = camera().getProjectionMatrix() * camera().getViewMatrix();
     bool invertible = false;
     const QMatrix4x4 inv = pv.inverted(&invertible);
     if (!invertible) {
@@ -541,18 +539,26 @@ QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const 
     return QVector3D(world.x(), world.y(), world.z());
 }
 
-QPointF PRPDChart::projectChartToWidget(const QVector3D &chartPos) const {
-    const QMatrix4x4    pv   = camera().getProjectionMatrix() * camera().getViewMatrix();
+QPointF projectPoint(const QVector3D& chartPos, const QMatrix4x4& pv, float ww, float hh) {
     QVector4D           clip = pv * QVector4D(chartPos, 1.0f);
     const float         iw   = clip.w();
     if (std::abs(iw) > 1e-8f) {
         clip /= iw;
     }
-    const float ww = std::max(1, width());
-    const float hh = std::max(1, height());
     const float sx = (clip.x() * 0.5f + 0.5f) * ww;
     const float sy = (1.0f - (clip.y() * 0.5f + 0.5f)) * hh;
     return QPointF(sx, sy);
+}
+} // namespace
+
+QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const {
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    return unprojectPoint(widgetPos, pv, std::max(1, width()), std::max(1, height()));
+}
+
+QPointF PRPDChart::projectChartToWidget(const QVector3D &chartPos) const {
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    return projectPoint(chartPos, pv, std::max(1, width()), std::max(1, height()));
 }
 
 float PRPDChart::snapDragAmplitude(float amplitudeDbm) const {
@@ -592,7 +598,10 @@ int PRPDChart::pickAmplitudeLineAt(const QPoint &widgetPos) const {
         return -1;
     }
 
-    const QVector3D chartHit = unprojectWidgetToChartPlane(widgetPos);
+    // 单次按下期间相机及视口不变，横向范围检查和各条参考线共用同一变换。
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    const float w = std::max(1, width()), h = std::max(1, height());
+    const QVector3D chartHit = unprojectPoint(widgetPos, pv, w, h);
     const float       x0     = m_dataMode == ChartDataMode::StaticSnapshot ? 0.0f : mapPhaseToGL(m_phaseMin);
     const float       x1     = m_dataMode == ChartDataMode::StaticSnapshot ? PRPDConstants::GL_AXIS_LENGTH : mapPhaseToGL(m_phaseMax);
     const float       xmin   = std::min(x0, x1);
@@ -613,7 +622,7 @@ int PRPDChart::pickAmplitudeLineAt(const QPoint &widgetPos) const {
             continue;
         }
         const float yGl      = mapAmplitudeToGL(m_amplitudeLineSpecs[i].amplitudeDbm);
-        const QPointF screenMid = projectChartToWidget(QVector3D(midX, yGl, 0.0f));
+        const QPointF screenMid = projectPoint(QVector3D(midX, yGl, 0.0f), pv, w, h);
         const float dy =
             std::abs(static_cast<float>(widgetPos.y()) - static_cast<float>(screenMid.y()));
         if (dy <= m_dragPickTolerancePx && dy < bestPixelDy) {
