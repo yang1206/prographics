@@ -114,6 +114,28 @@ int main(int argc,char** argv) {
     for(const auto size:{QSize(200,120),QSize(60,40),QSize(1,1),QSize(800,500)}) {
         chart.resize(size); CHECK(chart.setXRange({0,401})); checkLayout(chart,size.width()>=300);
     }
+    {
+        LayoutProbe readings;
+        readings.resize(1280,640);
+        CHECK(readings.setPanelGrid(1,2));
+        QVector<Chart::Series> data(2);
+        data[0].id="CH1"; data[1].id="CH2";
+        data[0].y=data[1].y={0,1};
+        for (const auto& name:{QString("1.24 V"),QString("1.85 V"),QString(120,'W'),QString("0")}) {
+            data[0].name=name;
+            CHECK(readings.setSeries(data));
+            const auto updated=readings.labels();
+            LayoutProbe fresh;
+            fresh.resize(readings.size());
+            CHECK(fresh.setPanelGrid(1,2) && fresh.setSeries(data));
+            const auto expected=fresh.labels();
+            CHECK(updated.size()==expected.size() && !updated.empty());
+            for (qsizetype i=0;i<expected.size();++i) {
+                CHECK(updated[i].text==expected[i].text && updated[i].baseline==expected[i].baseline);
+                CHECK(updated[i].bounds==expected[i].bounds && updated[i].color==expected[i].color);
+            }
+        }
+    }
     QFont italic("Times New Roman",16); italic.setItalic(true);
     const auto aligned=ProGraphics::TextRenderer::alignedScreenLabel("jfy",italic,Qt::black,{100,200},Qt::AlignRight|Qt::AlignTop,&chart);
     const auto ink=QRectF(aligned.bounds).translated(aligned.baseline);

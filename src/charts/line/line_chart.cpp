@@ -251,6 +251,7 @@ struct LineChart::Layout {
     int dpiX=0,dpiY=0;
     QFont appFont;
     QVector<TextRenderer::ScreenLabel> labels;
+    qsizetype yTitleIndex=-1;
     QRect cell;
     QRectF plot;
     QVector<AxisTicks::Tick> xs,ys;
@@ -498,6 +499,9 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         return a.visible==b.visible && a.text==b.text && a.unit==b.unit && sameStyle(a.style,b.style);
     };
     const auto& old=layout.config;
+    const double w=extent.width(),h=extent.height(),pad=std::min(8.0,std::min(w,h)/4);
+    const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
+    const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const auto appFont=QGuiApplication::font();
     if(layout.valid && layout.legendHeight==legendHeight && layout.widgetSize==extent && layout.dpr==devicePixelRatioF() &&
        layout.dpiX==logicalDpiX() && layout.dpiY==logicalDpiY() && layout.appFont==appFont &&
@@ -511,7 +515,23 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
        old.grid.xy.minorColor==current.grid.xy.minorColor &&
        old.ticks.x.visible==current.ticks.x.visible && old.ticks.y.visible==current.ticks.y.visible &&
        sameStyle(old.ticks.x.style,current.ticks.x.style) && sameStyle(old.ticks.y.style,current.ticks.y.style) &&
-       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y)) return;
+       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x)) {
+        const auto& name=current.names.y;
+        if (sameName(old.names.y,name)) return;
+        // 实时读数只改标题内容时，外框完全相同才可沿用原有间距和避让结果。
+        if (m_panels && layout.yTitleIndex>=0 && old.names.y.visible==name.visible &&
+            sameStyle(old.names.y.style,name.style)) {
+            auto& label=layout.labels[layout.yTitleIndex];
+            const QFontMetrics metrics(label.font,this);
+            const auto text=metrics.elidedText(title(name),Qt::ElideRight,titleWidth);
+            if (!text.isEmpty() && metrics.boundingRect(text)==label.bounds) {
+                layout.config.names.y=name;
+                label.text=text;
+                invalidateCoordinateText();
+                return;
+            }
+        }
+    }
     QScopedValueRollback<bool> guard(layout.updating,true);
     const auto cfg=current;
     if(extent.isEmpty() || !std::isfinite(cfg.size) || cfg.size<=0) { layout.labels.clear(); layout.valid=false; return; }
@@ -522,13 +542,10 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const auto xFont=fontOf(cfg.ticks.x.style),yFont=fontOf(cfg.ticks.y.style);
     const auto xNameFont=fontOf(cfg.names.x.style),yNameFont=fontOf(cfg.names.y.style);
     const QFontMetrics xMetrics(xFont,this),yMetrics(yFont,this),xNameMetrics(xNameFont,this),yNameMetrics(yNameFont,this);
-    const double w=extent.width(),h=extent.height(),pad=std::min(8.0,std::min(w,h)/4);
     const double stroke=std::max({cfg.axis.x.thickness,cfg.axis.y.thickness,cfg.grid.xy.thickness});
     const double gap=6+stroke/2,nameGap=6;
-    const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
     layout.legendHeight=legendHeight;
-    const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
     bool showXName=cfg.names.enabled && cfg.names.x.visible && !xName.isEmpty();
@@ -622,7 +639,9 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         for(const auto& previous:occupied) if(previous.adjusted(-2,-2,2,2).intersects(ink)) return false;
         occupied.append(ink); layout.labels.append(label); return true;
     };
-    if(showYName) add(yName,yNameFont,cfg.names.y.style.color,{pad,plot.top()-(showY?std::max(gap,yHeight/2+nameGap):gap)},Qt::AlignLeft|Qt::AlignBottom);
+    layout.yTitleIndex=-1;
+    if(showYName && add(yName,yNameFont,cfg.names.y.style.color,{pad,plot.top()-(showY?std::max(gap,yHeight/2+nameGap):gap)},Qt::AlignLeft|Qt::AlignBottom))
+        layout.yTitleIndex=layout.labels.size()-1;
     if(showXName) {
         const double center=std::clamp(plot.center().x(),pad+xNameWidth/2,w-pad-xNameWidth/2);
         add(xName,xNameFont,cfg.names.x.style.color,{center,plot.bottom()+xTitleRow},Qt::AlignHCenter|Qt::AlignTop);
