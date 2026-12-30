@@ -25,6 +25,24 @@ OrbitControls::OrbitControls(Camera *camera, QObject *parent)
 
 OrbitControls::~OrbitControls() { m_updateTimer.stop(); }
 
+void OrbitControls::disable() {
+  if (!m_enabled)
+    return;
+  m_enabled = false;
+  m_resumeMotion = m_updateTimer.isActive();
+  stopMotion();
+}
+
+void OrbitControls::enable() {
+  if (m_enabled)
+    return;
+  m_enabled = true;
+  if (m_resumeMotion) {
+    m_resumeMotion = false;
+    startMotion();
+  }
+}
+
 void OrbitControls::handleMousePress(const QPoint &pos,
                                      Qt::MouseButton button) {
   if (!m_enabled || !isButtonEnabled(button))
@@ -161,6 +179,11 @@ void OrbitControls::updateMotion() {
 }
 
 void OrbitControls::startMotion() {
+  // updated() 的同步接收者可能已在本次输入中禁用控制器。
+  if (!m_enabled) {
+    m_resumeMotion = true;
+    return;
+  }
   if (!m_updateTimer.isActive()) {
     m_updateTimer.start();
   }

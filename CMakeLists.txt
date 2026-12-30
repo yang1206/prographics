@@ -288,6 +288,11 @@ if (PROGRAPHICS_BUILD_TESTS)
     endif ()
     add_test(NAME ProGraphics.Phase COMMAND ProGraphicsPhaseTests)
 
+    add_executable(ProGraphicsOrbitControlsTests tests/orbit_controls_tests.cpp)
+    target_link_libraries(ProGraphicsOrbitControlsTests PRIVATE ProGraphics::ProGraphics)
+    add_test(NAME ProGraphics.OrbitControls COMMAND ProGraphicsOrbitControlsTests)
+    set_tests_properties(ProGraphics.OrbitControls PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(ProGraphicsChartSelectionTests tests/chart_selection_tests.cpp)
     target_link_libraries(ProGraphicsChartSelectionTests PRIVATE ProGraphics::ProGraphics)
     add_test(NAME ProGraphics.ChartSelection COMMAND ProGraphicsChartSelectionTests)

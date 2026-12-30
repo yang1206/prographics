@@ -118,8 +118,8 @@ public:
   void handleWheel(float delta);
 
   // 状态控制
-  void enable() { m_enabled = true; }
-  void disable() { m_enabled = false; }
+  void enable();
+  void disable();
   bool isEnabled() const { return m_enabled; }
 
   // 参数设置
@@ -151,6 +151,7 @@ private slots:
 private:
   Camera *m_camera;
   bool m_enabled{true};
+  bool m_resumeMotion{false};
   QTimer m_updateTimer;
   QPoint m_lastMousePos;
   State m_state;
