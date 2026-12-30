@@ -837,6 +837,7 @@ bool PRPSChart::setStaticEvents(PRPSEventSnapshot::Ptr snapshot) {
         m_realtimeCoordinateConfig = config();
     }
     const auto previousRange = getCurrentRange();
+    const bool sourceChanged = snapshot != m_staticEvents;
     m_staticEvents = std::move(snapshot);
     m_staticPickCandidate = false;
     m_dataMode = ChartDataMode::StaticSnapshot;
@@ -852,7 +853,8 @@ bool PRPSChart::setStaticEvents(PRPSEventSnapshot::Ptr snapshot) {
     OfflineView::configureAxis(axes.ticks.y, axes.names.y, d.amplitude);
     OfflineView::configureAxis(axes.ticks.z, axes.names.z, d.sequence);
     setConfig(axes);
-    m_staticEventsDirty = true;
+    // 同一不可变快照可复用已上传的实例。保留待上传状态，上传或绘制失败后允许重试。
+    m_staticEventsDirty = m_staticEventsDirty || sourceChanged || m_staticEventsFailed;
     m_staticEventsFailed = false;
     m_staticEmptyLabel->setText(QStringLiteral("暂无事件数据"));
     m_staticEmptyLabel->setVisible(m_staticEvents->empty());
