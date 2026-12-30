@@ -29,7 +29,12 @@ void fail(QString* error, const QString& message) { if (error) *error = message;
 float position(double value, double low, double high) {
     return static_cast<float>((value - low) / (high - low));
 }
-QVector4D rgba(const QColor& c) { return QVector4D(c.redF(), c.greenF(), c.blueF(), c.alphaF()); }
+QVector4D rgba(const QColor& c) {
+    // HSV、HSL 等颜色按通道读取时会重复转换到 RGB。
+    float r, g, b, a;
+    c.getRgbF(&r, &g, &b, &a);
+    return {r, g, b, a};
+}
 }
 
 double CountColorScale::normalized(std::uint64_t count) const {
@@ -54,12 +59,12 @@ QColor CountColorScale::colorAt(double t) const {
     const auto low = static_cast<std::size_t>(index);
     const auto high = std::min(low + 1, table.size() - 1);
     const double f = index - static_cast<double>(low);
-    const QColor& a = table[low];
-    const QColor& b = table[high];
-    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * f,
-        a.greenF() + (b.greenF() - a.greenF()) * f,
-        a.blueF() + (b.blueF() - a.blueF()) * f,
-        a.alphaF() + (b.alphaF() - a.alphaF()) * f);
+    const auto a = rgba(table[low]);
+    const auto b = rgba(table[high]);
+    return QColor::fromRgbF(a.x() + (b.x() - a.x()) * f,
+        a.y() + (b.y() - a.y()) * f,
+        a.z() + (b.z() - a.z()) * f,
+        a.w() + (b.w() - a.w()) * f);
 }
 
 std::vector<CountColorTick> CountColorScale::ticks() const {
@@ -98,25 +103,62 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
         return {};
     }
     auto snapshot = std::shared_ptr<PRPDHistogramSnapshot>(new PRPDHistogramSnapshot);
-    snapshot->m_colors.m_maximum = colors.maximum.value_or(*std::max_element(data.counts.begin(), data.counts.end()));
+    // 在计算色域的同一次遍历中统计实际点数，稀疏图也只为非零格分配实例。
+    std::size_t remaining = 0;
+    std::uint64_t maximum = 0;
+    if (colors.maximum) {
+        remaining = std::count_if(data.counts.begin(), data.counts.end(), [](auto n) { return n != 0; });
+    } else {
+        for (const auto count : data.counts) {
+            remaining += count != 0;
+            maximum = std::max(maximum, count);
+        }
+    }
+    snapshot->m_colors.m_maximum = colors.maximum.value_or(maximum);
     snapshot->m_colors.m_options = std::move(colors);
     snapshot->m_data = std::move(data);
+    if (remaining == 0) return snapshot;
     const auto& d = snapshot->m_data;
+    // 非零但全透明的分布仍有数据，保留一个空批次以区分空网格。
+    const auto& table = snapshot->m_colors.m_options.colorTable;
+    if (!table.empty() && std::all_of(table.begin(), table.end(), [](const QColor& c) { return c.alphaF() == 0; })) {
+        if (std::any_of(d.counts.begin(), d.counts.end(), [](auto n) { return n != 0; }))
+            snapshot->m_batches.emplace_back();
+        return snapshot;
+    }
     constexpr std::size_t batchSize = 65536;
+    // 低频次常重复。最多预计算 1024 种原始 RGBA，小图按点数缩减，长尾仍按原色标精确计算。
+    const auto upper = snapshot->m_colors.maximum();
+    const auto paletteSize = remaining < 512 ? 0 : std::min<std::uint64_t>(upper, std::min<std::size_t>(remaining / 8, 1024));
+    std::vector<QVector4D> palette;
+    palette.reserve(static_cast<std::size_t>(paletteSize));
+    for (std::uint64_t i = 1; i <= paletteSize; ++i) {
+        palette.push_back(rgba(snapshot->m_colors.color(i)));
+    }
     for (std::size_t p = 0; p < d.phaseBins; ++p) {
         const double phase = d.phaseEdges[p] + (d.phaseEdges[p + 1] - d.phaseEdges[p]) * 0.5;
         for (std::size_t a = 0; a < d.amplitudeBins; ++a) {
             const auto count = d.counts[p * d.amplitudeBins + a];
             if (count == 0) continue;
-            if (snapshot->m_batches.empty() || snapshot->m_batches.back().size() == batchSize) snapshot->m_batches.emplace_back();
+            if (snapshot->m_batches.empty() || snapshot->m_batches.back().size() == batchSize) {
+                const auto size = std::min(batchSize, remaining);
+                snapshot->m_batches.emplace_back();
+                snapshot->m_batches.back().reserve(size);
+                remaining -= size;
+            }
             const double amplitude = d.amplitudeEdges[a] + (d.amplitudeEdges[a + 1] - d.amplitudeEdges[a]) * 0.5;
             Transform2D transform;
             transform.position = QVector2D(PRPDConstants::GL_AXIS_LENGTH * position(phase, d.phaseEdges.front(), d.phaseEdges.back()),
                 PRPDConstants::GL_AXIS_LENGTH * position(amplitude, d.amplitudeEdges.front(), d.amplitudeEdges.back()));
-            transform.color = rgba(snapshot->m_colors.color(count));
-            snapshot->m_batches.back().push_back(transform);
+            const auto saturated = std::min(count, upper);
+            transform.color = saturated <= paletteSize ? palette[static_cast<std::size_t>(saturated - 1)]
+                                                       : rgba(snapshot->m_colors.color(count));
+            // 使用插值、量化后的实际透明度，保留半透明点及其绘制顺序。
+            if (transform.color.w() != 0) snapshot->m_batches.back().push_back(transform);
         }
     }
+    if (snapshot->m_batches.size() > 1 && snapshot->m_batches.back().empty())
+        snapshot->m_batches.pop_back();
     return snapshot;
 } catch (const std::bad_alloc&) {
     fail(error, QStringLiteral("准备分布快照所需内存不足"));

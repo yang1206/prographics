@@ -399,11 +399,16 @@ struct StressTestDialog::Impl {
     }
 
     void prepareBank() {
+        // 本轮配置在预热前已确定，避免逐采样点访问控件。
+        const auto baseSeed = static_cast<std::uint32_t>(seed->value());
+        const auto phaseCount = static_cast<size_t>(phases->value());
+        const auto probability = static_cast<unsigned>(density->value());
+        const int pattern = shape->currentIndex();
         bank.clear();
         bankPayloadBytes = 0;
         bank.resize(static_cast<size_t>(channels->value()));
         for (size_t channel = 0; channel < bank.size(); ++channel) {
-            std::uint32_t random = static_cast<std::uint32_t>(seed->value()) ^
+            std::uint32_t random = baseSeed ^
                 (0x9e3779b9u * (static_cast<std::uint32_t>(channel) + 1));
             if (!random) random = 0x6d2b79f5u;
             const auto next = [&]() {
@@ -413,20 +418,20 @@ struct StressTestDialog::Impl {
                 return random;
             };
             auto& cycles = bank[channel];
-            cycles.resize(shape->currentIndex() == 1 ? 1 : BankSize);
+            cycles.resize(pattern == 1 ? 1 : BankSize);
             for (size_t frame = 0; frame < cycles.size(); ++frame) {
                 auto& values = cycles[frame];
-                values.resize(static_cast<size_t>(phases->value()));
+                values.resize(phaseCount);
                 bankPayloadBytes += values.size() * sizeof(float);
+                const bool shock = pattern == 2;
+                const float low = shock && (frame / 32) % 2 != 0 ? -43.0f : -74.0f;
+                const float span = shock ? 9.0f : 43.0f;
                 for (float& value : values) {
-                    if (next() % 100 >= static_cast<unsigned>(density->value())) {
+                    if (next() % 100 >= probability) {
                         value = -75.0f;
                         continue;
                     }
                     const float unit = static_cast<float>(next() >> 8) / 16777216.0f;
-                    const bool shock = shape->currentIndex() == 2;
-                    const float low = shock ? ((frame / 32) % 2 == 0 ? -74.0f : -43.0f) : -74.0f;
-                    const float span = shock ? 9.0f : 43.0f;
                     value = low + unit * span;
                 }
             }

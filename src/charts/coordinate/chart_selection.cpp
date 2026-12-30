@@ -64,13 +64,6 @@ namespace ProGraphics {
       return area;
     }
 
-    QPainterPath selectionPath(Coordinate2D::SelectionMode mode, const QPolygonF& points) {
-      if (points.size() < 2) return {};
-      if (mode == Coordinate2D::SelectionMode::Polygon) return lassoPath(points);
-      QPainterPath path;
-      path.addRect(QRectF(points.first(), points.last()).normalized());
-      return path;
-    }
   } // namespace
 
   // 普通的栅格子控件由 Qt 与现有 GL 纹理合成，拖动时仅使覆盖层局部失效。
@@ -81,15 +74,54 @@ namespace ProGraphics {
       setFocusPolicy(Qt::NoFocus);
     }
 
-    bool setPlotRect(const QRectF& plot) {
-      if (plot == m_plot) return false;
-      const auto oldBounds = QRegion(damage(m_completed)).united(damage(m_draft));
-      m_plot = plot;
-      update(oldBounds.united(damage(m_completed)).united(damage(m_draft)));
+    // 裁剪区域相同并不代表投影相同，且 QRectF 的模糊比较会漏掉大坐标下的小幅平移。
+    bool updateProjection(const QRectF& plot, const QRectF& data) {
+      const auto exact = [](const QRectF& a, const QRectF& b) {
+        return a.x() == b.x() && a.y() == b.y() && a.width() == b.width() && a.height() == b.height();
+      };
+      if (!m_completed.isEmpty() && exact(plot, m_projectedPlot) && exact(data, m_projectedData)) return false;
+      m_projectedPlot = plot;
+      m_projectedData = data;
       return true;
     }
 
-    void setDraft(QPainterPath path) { setPath(m_draft, std::move(path)); }
+    void invalidateProjection() { m_projectedPlot = {}; }
+
+    bool setPlotRect(const QRectF& plot) {
+      if (plot == m_plot) return false;
+      const auto oldBounds = QRegion(damage(m_completed)).united(draftDamage());
+      m_plot = plot;
+      update(oldBounds.united(damage(m_completed)).united(draftDamage()));
+      return true;
+    }
+
+    void updateDraft(Coordinate2D::SelectionMode mode, const QPolygonF& points) {
+      if (mode == Coordinate2D::SelectionMode::Rectangle) {
+        QPainterPath path;
+        path.addRect(QRectF(points.first(), points.last()).normalized());
+        setPath(m_rectangle, std::move(path));
+        return;
+      }
+      // 只复制新顶点，避免共享整个数组后每次追加都要分离。闭合轮廓留到实际绘制。
+      if (m_lasso.isEmpty()) {
+        m_lasso.append(points.first());
+        m_bounds = QRectF(points.first(), points.first());
+      }
+      const auto& p = points.last();
+      m_lasso.append(p);
+      m_bounds.setCoords(std::min(m_bounds.left(), p.x()), std::min(m_bounds.top(), p.y()),
+                         std::max(m_bounds.right(), p.x()), std::max(m_bounds.bottom(), p.y()));
+      // 包围框只增不减，已覆盖上一次草稿的全部脏区。
+      update(draftDamage());
+    }
+
+    void clearDraft() {
+      const auto dirty = draftDamage();
+      m_lasso.clear();
+      m_rectangle = {};
+      if (!dirty.isEmpty()) update(dirty);
+    }
+
     void setCompleted(QPainterPath path) { setPath(m_completed, std::move(path)); }
 
   protected:
@@ -102,18 +134,26 @@ namespace ProGraphics {
         painter.setBrush(QColor(104, 197, 255, 42));
         painter.drawPath(m_completed);
       }
-      if (!m_draft.isEmpty()) {
+      if (!m_lasso.isEmpty() || !m_rectangle.isEmpty()) {
         painter.setPen(QPen(QColor(235, 248, 255), 1.5, Qt::DashLine));
         painter.setBrush(QColor(104, 197, 255, 54));
-        painter.drawPath(m_draft);
+        painter.drawPath(m_lasso.isEmpty() ? m_rectangle : lassoPath(m_lasso));
       }
     }
 
   private:
+    QRect draftDamage() const {
+      return m_lasso.isEmpty() ? damage(m_rectangle) : damage(m_bounds);
+    }
+
     QRect damage(const QPainterPath& path) const {
       if (path.isEmpty()) return {};
+      return damage(path.controlPointRect());
+    }
+
+    QRect damage(const QRectF& bounds) const {
       // 留出轮廓和抗锯齿覆盖的逻辑像素。
-      return path.controlPointRect().adjusted(-2, -2, 2, 2)
+      return bounds.adjusted(-2, -2, 2, 2)
         .intersected(m_plot).intersected(QRectF(rect())).toAlignedRect();
     }
 
@@ -124,8 +164,11 @@ namespace ProGraphics {
       update(dirty);
     }
 
+    QRectF m_projectedPlot, m_projectedData;
     QRectF m_plot;
-    QPainterPath m_completed, m_draft;
+    QPainterPath m_completed, m_rectangle;
+    QPolygonF m_lasso;
+    QRectF m_bounds;
   };
 
   QRectF Coordinate2D::chartDataRect() const {
@@ -246,6 +289,7 @@ namespace ProGraphics {
     QPainterPath path;
     const auto data = chartDataRect();
     if (m_selection && plot.isValid() && isFiniteRect(data)) {
+      if (!m_selectionOverlay->updateProjection(plot, data) && !layoutChanged) return;
       if (const auto* bounds = std::get_if<QRectF>(&*m_selection)) {
         const QRectF projected(toWidget(bounds->topLeft(), plot, data),
                                toWidget(bounds->bottomRight(), plot, data));
@@ -269,8 +313,9 @@ namespace ProGraphics {
       return false;
     }
 
+    m_selectionOverlay->invalidateProjection();
     m_selectionPoints.clear();
-    m_selectionOverlay->setDraft({});
+    m_selectionOverlay->clearDraft();
     m_selection = region;
     refreshSelectionProjection();
     emit selectionFinished(*region);
@@ -280,7 +325,7 @@ namespace ProGraphics {
   bool Coordinate2D::cancelSelection() {
     if (m_selectionPoints.isEmpty()) return false;
     m_selectionPoints.clear();
-    m_selectionOverlay->setDraft({});
+    m_selectionOverlay->clearDraft();
     emit selectionCanceled();
     return true;
   }
@@ -291,7 +336,7 @@ namespace ProGraphics {
     m_selectionPoints.clear();
     m_selection.reset();
     if (m_selectionOverlay) {
-      m_selectionOverlay->setDraft({});
+      m_selectionOverlay->clearDraft();
       m_selectionOverlay->setCompleted({});
     }
     if (hadDraft) emit selectionCanceled();
@@ -319,7 +364,7 @@ namespace ProGraphics {
           return false;
         }
         if (!m_selectionPoints.isEmpty() && appendSelectionPoint(mouse->position(), false))
-          m_selectionOverlay->setDraft(selectionPath(m_selectionMode, m_selectionPoints));
+          m_selectionOverlay->updateDraft(m_selectionMode, m_selectionPoints);
         return true;
       }
       case QEvent::MouseButtonRelease: {

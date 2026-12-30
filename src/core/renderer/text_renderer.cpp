@@ -3,6 +3,8 @@
 //
 
 #include "prographics/core/renderer/text_renderer.h"
+#include <QHash>
+#include <optional>
 
 namespace ProGraphics {
   TextRenderer::ScreenLabel TextRenderer::alignedScreenLabel(const QString& text,const QFont& font,const QColor& color,
@@ -32,6 +34,10 @@ namespace ProGraphics {
   }
 
   void TextRenderer::removeLabel(Label *label) {
+    if (!m_labels.empty() && m_labels.back().get() == label) {
+      m_labels.pop_back();
+      return;
+    }
     auto it =
         std::find_if(m_labels.begin(), m_labels.end(),
                      [label](const auto &ptr) { return ptr.get() == label; });
@@ -96,6 +102,10 @@ namespace ProGraphics {
     }
 
     painter.setRenderHint(QPainter::TextAntialiasing);
+    // 只在这次投影内复用字体度量。不同设备、DPI、字体库和下一帧均重新解析。
+    const TextStyle* previous=nullptr;
+    std::optional<QFontMetrics> metrics;
+    QHash<QString,QRect> bounds;
 
     for (const auto &label: m_labels) {
         if (!label || !label->visible)
@@ -111,18 +121,30 @@ namespace ProGraphics {
             continue;  // 跳过视口外的标签
         }
 
-        // 设置字体样式
-        QFont font(label->style.fontFamily, label->style.fontSize);
-        font.setBold(label->style.bold);
-        font.setItalic(label->style.italic);
-        painter.setFont(font);
+        const auto& style=label->style;
+        const bool sameFont=previous && previous->fontFamily==style.fontFamily &&
+            previous->fontFamily.isNull()==style.fontFamily.isNull() &&
+            previous->fontSize==style.fontSize && previous->bold==style.bold && previous->italic==style.italic;
+        if (!sameFont) {
+            QFont font(style.fontFamily,style.fontSize);
+            font.setBold(style.bold);
+            font.setItalic(style.italic);
+            painter.setFont(font);
+            metrics.emplace(painter.font());
+            bounds.clear();
+        }
+        painter.setPen(style.color);
+        previous=&style;
 
-        // 设置颜色
-        painter.setPen(label->style.color);
-
-        // 计算文本大小
-        QFontMetrics fm(painter.font());
-        QRect textRect = fm.boundingRect(label->text);
+        // 缓存同一字体下最多 32 个标签，限制大量不同数值刻度的临时空间。
+        QRect textRect;
+        const auto it=bounds.constFind(label->text);
+        if (it!=bounds.cend()) {
+            textRect=it.value();
+        } else {
+            textRect=metrics->boundingRect(label->text);
+            if (sameFont && bounds.size()<32) bounds.insert(label->text,textRect);
+        }
 
         // 根据对齐方式调整位置
         if (label->alignment & Qt::AlignRight)

@@ -3,7 +3,9 @@
 //
 
 #include "prographics/charts/coordinate/coordinate2d.h"
+#include "axis_name_reuse_p.h"
 #include "core/renderer/coordinate_text_layer_p.h"
+#include "tick_reuse_p.h"
 
 namespace ProGraphics {
   const char *Coordinate2D::vertexShaderSource = R"(
@@ -205,6 +207,10 @@ namespace ProGraphics {
   void Coordinate2D::drawCoordinateGeometry(const QMatrix4x4& projection,const QMatrix4x4& model,Grid& grid) {
     m_program->setUniformValue("projection", projection);
     m_program->setUniformValue("view", model);
+    drawAxisAndGrid(projection, model, grid);
+  }
+
+  void Coordinate2D::drawAxisAndGrid(const QMatrix4x4& projection, const QMatrix4x4& model, Grid& grid) {
     if (m_config.axis.enabled) m_axisSystem->render(projection, model);
     if (m_config.grid.enabled) grid.render(projection, model);
   }
@@ -590,7 +596,6 @@ namespace ProGraphics {
   void Coordinate2D::updateNameSystem() {
     updateCoordinateLayout();
     if (!m_nameSystem) return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisName::Config nameConfig;
     nameConfig.size = m_config.size;
@@ -608,13 +613,13 @@ namespace ProGraphics {
       nameConfig.z.visible = false;
     }
 
+    if (m_textLayer && !sameAxisNameLayout(m_nameSystem->config(), nameConfig)) m_textLayer->invalidate();
     m_nameSystem->setConfig(nameConfig);
   }
 
   void Coordinate2D::updateTickSystem() {
     updateCoordinateLayout();
     if (!m_tickSystem) return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisTicks::Config tickConfig;
     tickConfig.size = m_config.size;
@@ -638,6 +643,8 @@ namespace ProGraphics {
       tickConfig.z.visible = false;
     }
 
+    if (canReuseGeneratedTicks(m_tickSystem->config(), tickConfig)) return;
+    if (m_textLayer) m_textLayer->invalidate();
     m_tickSystem->setConfig(tickConfig);
   }
 } // namespace ProGraphics

@@ -16,11 +16,19 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 using Chart=ProGraphics::LineChart;
 #define CHECK(x) do { if(!(x)) { std::cerr<<__LINE__<<": "<<#x<<'\n'; std::exit(1); } } while(false)
 class LayoutProbe:public Chart {
 public:
+    void checkPanelFrame() {
+        makeCurrent();
+        CHECK(glGetError()==GL_NO_ERROR);
+        paintGL();
+        CHECK(glGetError()==GL_NO_ERROR);
+        doneCurrent();
+    }
     QVector<ProGraphics::TextRenderer::ScreenLabel> labels() {
         QImage image(1,1,QImage::Format_RGBA8888_Premultiplied); QPainter painter(&image);
         QVector<ProGraphics::TextRenderer::ScreenLabel> result; collectCoordinateText(painter,result); return result;
@@ -59,6 +67,40 @@ QVector<Chart::Series> waveforms() {
     }
     return result;
 }
+void checkLinkedPanelLabels() {
+    LayoutProbe grid;
+    grid.resize(1200,600);
+    CHECK(grid.setPanelGrid(2,2));
+    const auto data=waveforms().first(4);
+    CHECK(grid.setSeries(data));
+    grid.setLinkedAxes(Qt::Horizontal);
+    for(int i=0;i<4;++i) CHECK(grid.setPanelRange(i,{0,400},{-1.0-i,1.0+i}));
+    for(int size:{10,16}) {
+        auto cfg=grid.config();
+        cfg.ticks.x.style.fontSize=size;
+        cfg.ticks.y.style.italic=true;
+        grid.setConfig(cfg);
+        CHECK(grid.setPanelRange(0,{0.25,399.25},{-1,1}));
+        const auto shared=grid.labels();
+        qsizetype index=0;
+        for(int i=0;i<4;++i) {
+            LayoutProbe cell;
+            cell.resize(600,300);
+            cell.setConfig(cfg);
+            CHECK(cell.setPanelGrid(1,1) && cell.setSeries({data[i]}));
+            CHECK(cell.setPanelRange(0,{0.25,399.25},{-1.0-i,1.0+i}));
+            const QPointF offset(i%2*600,i/2*300);
+            CHECK(cell.panelPlotRect(0).translated(offset)==grid.panelPlotRect(i));
+            for(const auto& label:cell.labels()) {
+                CHECK(index<shared.size());
+                const auto& actual=shared[index++];
+                CHECK(actual.text==label.text && actual.bounds==label.bounds && actual.baseline==label.baseline+offset);
+                CHECK(actual.color==label.color && actual.font==label.font);
+            }
+        }
+        CHECK(index==shared.size() && index>0);
+    }
+}
 template<class T> void legacyCapture(const QString& directory,const QString& name) {
     T chart; chart.resize(800,450); auto options=chart.renderOptions(); options.data=false; options.referenceLines=false;
     chart.setRenderOptions(options); chart.show(); settle();
@@ -66,12 +108,73 @@ template<class T> void legacyCapture(const QString& directory,const QString& nam
     options.cachedText=false; chart.setRenderOptions(options); settle();
     CHECK(chart.grabFramebuffer().save(directory+"/"+name+"-painter.png"));
 }
+void checkPrpdReset(const QString& directory) {
+    ProGraphics::PRPDChart chart;
+    chart.resize(800,450);
+    chart.show(); settle(); CHECK(chart.isValid());
+    const auto empty=chart.grabFramebuffer();
+    CHECK(!empty.isNull());
+    for(int n:{1024,7,257}) {
+        chart.setPhasePoint(n);
+        CHECK(chart.grabFramebuffer()==empty);
+        const std::vector<float> first(n,-65),second(n,-40);
+        chart.addCycleData(first);
+        const auto sparse=chart.grabFramebuffer();
+        CHECK(sparse!=empty);
+        chart.resetData();
+        chart.resetData();
+        CHECK(chart.grabFramebuffer()==empty);
+        for(int i=0;i<100;++i) chart.addCycleData(std::vector<float>(n,-74.95f+0.45f*i));
+        CHECK(chart.grabFramebuffer().save(directory+QString("/prpd-dense-%1.png").arg(n)));
+        chart.resetData();
+        chart.addCycleData(second);
+        for(int i=0;i<ProGraphics::PRPDConstants::MAX_CYCLES;++i) chart.addCycleData(first);
+        CHECK(chart.grabFramebuffer()==sparse); // The first bin has been evicted.
+        chart.resetData();
+        std::vector<float> tail(n,std::numeric_limits<float>::quiet_NaN());
+        tail.back()=-35;
+        chart.addCycleData(tail); // One active cell beyond the next, smaller table.
+    }
+}
+static void checkExplicitGridTransition() {
+    ProGraphics::PRPDChart chart;
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640,360);
+    auto options=chart.renderOptions();
+    options.text=false; options.data=false;
+    chart.setRenderOptions(options);
+    chart.show(); settle();
+    CHECK(chart.isValid());
+    const auto regular=chart.config();
+    const auto original=chart.grabFramebuffer();
+    auto cfg=regular;
+    using Ticks=QVector<ProGraphics::AxisTicks::Tick>;
+    cfg.ticks.x.customTicks=Ticks{{0.25f,"X"}};
+    cfg.ticks.y.customTicks=Ticks{};
+    chart.setConfig(cfg);
+    const auto one=chart.grabFramebuffer();
+    cfg.ticks.y.customTicks=Ticks{{0.3f,"Y"},{0.8f,"Y2"}};
+    chart.setConfig(cfg);
+    const auto many=chart.grabFramebuffer();
+    CHECK(!many.isNull() && one!=many);
+    cfg.ticks.x.customTicks=Ticks{};
+    cfg.ticks.y.customTicks=Ticks{};
+    chart.setConfig(cfg);
+    const auto empty=chart.grabFramebuffer();
+    CHECK(empty!=one && empty!=many);
+    chart.setConfig(regular);
+    CHECK(chart.grabFramebuffer()==original);
+}
+
 int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
+    checkLinkedPanelLabels();
     if(argc>1) {
+        checkExplicitGridTransition();
         const QString directory=QString::fromLocal8Bit(argv[1]); CHECK(QDir().mkpath(directory)); QJsonArray observations;
+        checkPrpdReset(directory);
         struct Case { const char* name; QSize size; int font; Chart::Range x,y; };
         const Case cases[]={{"normal",{800,500},12,{0,400},{-0.4,1.2}},
             {"wide",{1200,240},12,{0,400},{-0.4,1.2}},
@@ -93,8 +196,46 @@ int main(int argc,char** argv) {
                 {"dpi",chart.logicalDpiX()},{"size",QJsonArray{chart.width(),chart.height()}},
                 {"plot",QJsonArray{plot.left(),plot.top(),plot.right(),plot.bottom()}},{"labels",labels}});
         }
+        {
+            LayoutProbe grid;
+            grid.resize(1280,720);
+            CHECK(grid.setPanelGrid(4,2) && grid.setSeries(waveforms()));
+            grid.show(); settle(); CHECK(grid.isValid());
+            grid.checkPanelFrame();
+            CHECK(grid.grabFramebuffer().save(directory+"/panels.png"));
+            CHECK(grid.maximizePanel(0)); grid.checkPanelFrame();
+            CHECK(grid.maximizePanel(-1)); grid.checkPanelFrame();
+        }
         legacyCapture<ProGraphics::PRPDChart>(directory,"prpd"); legacyCapture<ProGraphics::PRPSChart>(directory,"prps");
         QFile file(directory+"/layout.json"); CHECK(file.open(QIODevice::WriteOnly)); file.write(QJsonDocument(observations).toJson());
+    }
+    {
+        LayoutProbe grid;
+        grid.resize(1200,600);
+        CHECK(grid.setPanelGrid(1,2));
+        QVector<Chart::Series> data(2);
+        data[0].id="Left"; data[1].id="Right";
+        data[0].y=data[1].y={0,1,0};
+        data[0].color=Qt::green;
+        CHECK(grid.setSeries(data));
+        const auto before=grid.labels();
+        data[0].color=QColor(255,0,0,180);
+        data[0].y[1]=2;
+        CHECK(grid.setSeries(data));
+        const auto after=grid.labels();
+        CHECK(before.size()==after.size());
+        int recolored=0;
+        for (qsizetype i=0;i<before.size();++i) {
+            CHECK(before[i].text==after[i].text && before[i].baseline==after[i].baseline);
+            if (before[i].color!=after[i].color) {
+                CHECK(after[i].text=="Left" && after[i].color==data[0].color);
+                ++recolored;
+            }
+        }
+        CHECK(recolored==1);
+        grid.setAxisNameEnabled(false);
+        CHECK(grid.setSeriesColor("Left",Qt::magenta));
+        for (const auto& label:grid.labels()) CHECK(label.color!=Qt::magenta);
     }
     LayoutProbe chart; chart.resize(900,300); style(chart,12); CHECK(chart.setViewRange({0,400},{-0.4,1.2}));
     const auto narrow=chart.plotRect(); chart.resize(1800,300); CHECK(chart.setXRange({0,400}));
@@ -114,10 +255,49 @@ int main(int argc,char** argv) {
     for(const auto size:{QSize(200,120),QSize(60,40),QSize(1,1),QSize(800,500)}) {
         chart.resize(size); CHECK(chart.setXRange({0,401})); checkLayout(chart,size.width()>=300);
     }
+    {
+        LayoutProbe readings;
+        readings.resize(1280,640);
+        CHECK(readings.setPanelGrid(1,2));
+        QVector<Chart::Series> data(2);
+        data[0].id="CH1"; data[1].id="CH2";
+        data[0].y=data[1].y={0,1};
+        for (const auto& name:{QString("1.24 V"),QString("1.85 V"),QString(120,'W'),QString("0")}) {
+            data[0].name=name;
+            CHECK(readings.setSeries(data));
+            const auto updated=readings.labels();
+            LayoutProbe fresh;
+            fresh.resize(readings.size());
+            CHECK(fresh.setPanelGrid(1,2) && fresh.setSeries(data));
+            const auto expected=fresh.labels();
+            CHECK(updated.size()==expected.size() && !updated.empty());
+            for (qsizetype i=0;i<expected.size();++i) {
+                CHECK(updated[i].text==expected[i].text && updated[i].baseline==expected[i].baseline);
+                CHECK(updated[i].bounds==expected[i].bounds && updated[i].color==expected[i].color);
+            }
+        }
+    }
     QFont italic("Times New Roman",16); italic.setItalic(true);
     const auto aligned=ProGraphics::TextRenderer::alignedScreenLabel("jfy",italic,Qt::black,{100,200},Qt::AlignRight|Qt::AlignTop,&chart);
     const auto ink=QRectF(aligned.bounds).translated(aligned.baseline);
     CHECK(std::abs(ink.right()-100)<0.01 && std::abs(ink.top()-200)<0.01);
+    LayoutProbe panels;
+    panels.resize(1200,600);
+    CHECK(panels.setPanelGrid(1,2));
+    const auto original=panels.labels();
+    const auto plot=panels.panelPlotRect(1);
+    CHECK(!original.empty() && plot.isValid());
+    for (bool visible:{false,true}) {
+        panels.setGridVisible(visible);
+        panels.setGridColors(visible?Qt::blue:Qt::red,Qt::green);
+        const auto labels=panels.labels();
+        CHECK(panels.panelPlotRect(1)==plot && labels.size()==original.size());
+        for (qsizetype i=0;i<labels.size();++i)
+            CHECK(labels[i].text==original[i].text && labels[i].baseline==original[i].baseline);
+    }
+    panels.setGridThickness(16);
+    panels.labels();
+    CHECK(panels.panelPlotRect(1)!=plot);
     LayoutProbe interaction; interaction.resize(1078,559);
     for(const auto modifiers:{Qt::ShiftModifier,Qt::ControlModifier,Qt::NoModifier}) {
         CHECK(interaction.setViewRange({0,20.47},{-1,20})); interaction.labels();

@@ -20,6 +20,8 @@ namespace ProGraphics {
       SineWaveConfig(bool visible, float thickness, const QVector4D &color, float amplitude);
 
       SineWaveConfig(bool visible, const QVector4D &color);
+
+      bool operator==(const SineWaveConfig&) const = default;
     };
 
     struct PlaneConfig {
@@ -37,6 +39,8 @@ namespace ProGraphics {
 
       PlaneConfig(bool visible, float thickness, float spacing,
                   const QVector4D &majorColor, const QVector4D &minorColor);
+
+      bool operator==(const PlaneConfig&) const = default;
     };
 
     struct Config {
@@ -49,6 +53,8 @@ namespace ProGraphics {
       Config();
 
       Config(float size);
+
+      bool operator==(const Config&) const = default;
     };
 
     Grid();

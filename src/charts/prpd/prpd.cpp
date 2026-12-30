@@ -8,10 +8,14 @@
 #include <QResizeEvent>
 #include <QThread>
 #include <QToolTip>
+#include <QVarLengthArray>
 #include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <cmath>
 #include <limits>
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+#include <emmintrin.h>
+#endif
 
 namespace ProGraphics {
 
@@ -69,6 +73,8 @@ void PRPDChart::initializeGLObjects() {
 
     m_cycleBuffer.data.reserve(PRPDConstants::MAX_CYCLES);
     m_cycleBuffer.binIndices.reserve(PRPDConstants::MAX_CYCLES);
+    // VAO 依赖创建时的上下文，重新初始化时不能沿用原绘制器。
+    m_amplitudeLineDrawers.clear();
     syncAmplitudeLineDrawers();
 }
 
@@ -131,7 +137,8 @@ bool PRPDChart::hasVisibleAmplitudeLines() const {
 
 void PRPDChart::setAmplitudeLines(const std::vector<AmplitudeLine>& lines) {
     m_amplitudeLineSpecs = lines;
-    if (isValid()) {
+    // 绘制时按下标更新端点、颜色和线宽。新上下文仍由 initializeGLObjects 全量重建。
+    if (m_amplitudeLineDrawers.size() != lines.size() && isValid()) {
         makeCurrent();
         syncAmplitudeLineDrawers();
         doneCurrent();
@@ -150,13 +157,11 @@ void PRPDChart::clearAmplitudeLines() {
 }
 
 void PRPDChart::syncAmplitudeLineDrawers() {
-    m_amplitudeLineDrawers.clear();
-
-    if (m_amplitudeLineSpecs.empty()) {
-        return;
-    }
-
-    for (const auto& spec : m_amplitudeLineSpecs) {
+    // 端点、颜色和线宽在每次绘制前按当前规格设置，只需增减末尾的绘制器。
+    const auto count = m_amplitudeLineSpecs.size();
+    if (m_amplitudeLineDrawers.size() > count) m_amplitudeLineDrawers.resize(count);
+    for (auto i = m_amplitudeLineDrawers.size(); i < count; ++i) {
+        const auto& spec = m_amplitudeLineSpecs[i];
         auto ln = std::make_unique<Line2D>(
             QVector3D(0.0f, 0.0f, 0.0f),
             QVector3D(PRPDConstants::GL_AXIS_LENGTH, 0.0f, 0.0f),
@@ -294,12 +299,19 @@ void PRPDChart::syncPointCounts() {
 }
 
 void PRPDChart::clearFrequencyTable() {
+    const auto cells = static_cast<size_t>(m_phasePoints) * PRPDConstants::AMPLITUDE_BINS;
+    // 相位数发生变化时旧坐标不能用于新表。仅在极稀疏分布下逐格清零。
+    if (m_frequencyTable.size() == cells && m_activeCells.size() <= static_cast<size_t>(m_phasePoints) / 8) {
+        for (const auto& cell : m_activeCells)
+            m_frequencyTable[static_cast<size_t>(cell.phase) * PRPDConstants::AMPLITUDE_BINS + cell.bin] = 0;
+    } else {
+        m_frequencyTable.assign(cells, 0);
+    }
     m_maxFrequency = 0;
     m_frequencyCounts.fill(0);
     m_activeCells.clear();
     m_refreshAllCounts = true;
     m_dirtyCells.clear();
-    m_frequencyTable.assign(static_cast<size_t>(m_phasePoints) * PRPDConstants::AMPLITUDE_BINS, 0);
     m_activeCellPositions.resize(m_frequencyTable.size());
     m_frequencyTableDirty = false;
     m_pointCoordinatesDirty = true;
@@ -508,12 +520,10 @@ float PRPDChart::mapAmplitudeToGL(float amplitude) const {
         (static_cast<double>(displayMax) - displayMin) * PRPDConstants::GL_AXIS_LENGTH);
 }
 
-QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const {
-    const float w = std::max(1, width());
-    const float h = std::max(1, height());
+namespace {
+QVector3D unprojectPoint(const QPoint& widgetPos, const QMatrix4x4& pv, float w, float h) {
     const float nx = 2.0f * static_cast<float>(widgetPos.x()) / w - 1.0f;
     const float ny = 1.0f - 2.0f * static_cast<float>(widgetPos.y()) / h;
-    const QMatrix4x4 pv = camera().getProjectionMatrix() * camera().getViewMatrix();
     bool invertible = false;
     const QMatrix4x4 inv = pv.inverted(&invertible);
     if (!invertible) {
@@ -526,18 +536,26 @@ QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const 
     return QVector3D(world.x(), world.y(), world.z());
 }
 
-QPointF PRPDChart::projectChartToWidget(const QVector3D &chartPos) const {
-    const QMatrix4x4    pv   = camera().getProjectionMatrix() * camera().getViewMatrix();
+QPointF projectPoint(const QVector3D& chartPos, const QMatrix4x4& pv, float ww, float hh) {
     QVector4D           clip = pv * QVector4D(chartPos, 1.0f);
     const float         iw   = clip.w();
     if (std::abs(iw) > 1e-8f) {
         clip /= iw;
     }
-    const float ww = std::max(1, width());
-    const float hh = std::max(1, height());
     const float sx = (clip.x() * 0.5f + 0.5f) * ww;
     const float sy = (1.0f - (clip.y() * 0.5f + 0.5f)) * hh;
     return QPointF(sx, sy);
+}
+} // namespace
+
+QVector3D PRPDChart::unprojectWidgetToChartPlane(const QPoint &widgetPos) const {
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    return unprojectPoint(widgetPos, pv, std::max(1, width()), std::max(1, height()));
+}
+
+QPointF PRPDChart::projectChartToWidget(const QVector3D &chartPos) const {
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    return projectPoint(chartPos, pv, std::max(1, width()), std::max(1, height()));
 }
 
 float PRPDChart::snapDragAmplitude(float amplitudeDbm) const {
@@ -577,7 +595,10 @@ int PRPDChart::pickAmplitudeLineAt(const QPoint &widgetPos) const {
         return -1;
     }
 
-    const QVector3D chartHit = unprojectWidgetToChartPlane(widgetPos);
+    // 单次按下期间相机及视口不变，横向范围检查和各条参考线共用同一变换。
+    const auto pv = camera().getProjectionMatrix() * camera().getViewMatrix();
+    const float w = std::max(1, width()), h = std::max(1, height());
+    const QVector3D chartHit = unprojectPoint(widgetPos, pv, w, h);
     const float       x0     = m_dataMode == ChartDataMode::StaticSnapshot ? 0.0f : mapPhaseToGL(m_phaseMin);
     const float       x1     = m_dataMode == ChartDataMode::StaticSnapshot ? PRPDConstants::GL_AXIS_LENGTH : mapPhaseToGL(m_phaseMax);
     const float       xmin   = std::min(x0, x1);
@@ -598,7 +619,7 @@ int PRPDChart::pickAmplitudeLineAt(const QPoint &widgetPos) const {
             continue;
         }
         const float yGl      = mapAmplitudeToGL(m_amplitudeLineSpecs[i].amplitudeDbm);
-        const QPointF screenMid = projectChartToWidget(QVector3D(midX, yGl, 0.0f));
+        const QPointF screenMid = projectPoint(QVector3D(midX, yGl, 0.0f), pv, w, h);
         const float dy =
             std::abs(static_cast<float>(widgetPos.y()) - static_cast<float>(screenMid.y()));
         if (dy <= m_dragPickTolerancePx && dy < bestPixelDy) {
@@ -724,7 +745,31 @@ void PRPDChart::rebuildFrequencyTable() {
         const auto& cycle = m_cycleBuffer.data[i];
 
         auto& newBinIndices = m_cycleBuffer.binIndices[i];
-        for (int j = 0; j < m_phasePoints; ++j) {
+        int j = 0;
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+        // 稀疏周期整段缺测时，直接写无效箱号。开头连续有效的波形沿用原逐点路径。
+        if (m_phasePoints >= 16 && (!std::isfinite(cycle[0]) || !std::isfinite(cycle[1]))) {
+            const auto exponent = _mm_set1_epi32(0x7f800000);
+            while (j <= m_phasePoints - 16) {
+                const auto* p = cycle.data() + j;
+                const auto a = _mm_and_ps(_mm_loadu_ps(p), _mm_loadu_ps(p + 4));
+                const auto b = _mm_and_ps(_mm_loadu_ps(p + 8), _mm_loadu_ps(p + 12));
+                // 所有指数位均为 1，说明这 16 点全部是 NaN 或无穷。
+                const auto bits = _mm_and_si128(_mm_castps_si128(_mm_and_ps(a, b)), exponent);
+                if (_mm_movemask_epi8(_mm_cmpeq_epi32(bits, exponent)) == 0xffff) {
+                    std::fill_n(newBinIndices.data() + j, 16, PRPDConstants::AMPLITUDE_BINS);
+                    j += 16;
+                } else {
+                    const int end = j + 16;
+                    for (; j < end; ++j) {
+                        newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
+                        changeFrequency(j, newBinIndices[j], 1);
+                    }
+                }
+            }
+        }
+#endif
+        for (; j < m_phasePoints; ++j) {
             newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
             changeFrequency(j, newBinIndices[j], 1);
         }
@@ -831,7 +876,8 @@ bool PRPDChart::setStaticHistogram(PRPDHistogramSnapshot::Ptr snapshot) {
     OfflineView::configureAxis(axes.ticks.x, axes.names.x, m_staticPhaseAxis);
     OfflineView::configureAxis(axes.ticks.y, axes.names.y, m_staticAmplitudeAxis);
     setConfig(axes);
-    m_staticUploadDirty = true;
+    // 同一不可变快照可复用已上传的实例。保留上下文重建或尚未绘制的上传请求，失败后允许重试。
+    m_staticUploadDirty = m_staticUploadDirty || sourceChanged || m_staticUploadFailed;
     m_staticUploadFailed = false;
     m_staticEmptyLabel->setText(QStringLiteral("暂无分布数据"));
     m_staticLegend->setColorScale(m_staticHistogram->colorScale());
@@ -907,12 +953,31 @@ void PRPDChart::paintStaticHistogram() {
     if (!m_staticHistogram || m_staticHistogram->empty() || !renderOptions().data || m_staticUploadFailed) return;
     auto timing = measureRenderStage(RenderStage::Data);
     const auto& batches = m_staticHistogram->m_batches;
+    // 全透明批次没有 GPU 实例；保留与正常点层一致的深度和混合状态。
+    if (batches.front().empty()) {
+        m_staticUploadDirty = false;
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        return;
+    }
     if (m_staticUploadDirty) {
         recordDiagnosticEvent(DiagnosticEvent::StaticUpload);
+        // 静态重绘直接使用各批次的 VBO，实例转换数组只在本次上传期间复用。
+        struct BatchRenderer final : Point2D {
+            using Staging = std::vector<InstanceData>;
+            bool upload(const std::vector<Transform2D>& batch, Staging& staging) {
+                m_instanceData.swap(staging);
+                const bool uploaded = prepareInstances(batch);
+                m_instanceData.swap(staging);
+                return uploaded;
+            }
+        };
+        BatchRenderer::Staging staging;
         for (std::size_t i = 0; i < batches.size(); ++i) {
-            auto renderer = std::make_unique<Point2D>();
+            auto renderer = std::make_unique<BatchRenderer>();
             renderer->initialize();
-            if (!renderer->prepareInstances(batches[i])) {
+            if (!renderer->upload(batches[i], staging)) {
                 m_staticUploadDirty = false;
                 m_staticUploadFailed = true;
                 m_staticRenderers.clear();
@@ -969,6 +1034,7 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
     if (m_dataMode != ChartDataMode::StaticSnapshot || !m_staticHistogram || m_staticHistogram->empty() ||
         m_staticUploadDirty || m_staticUploadFailed || !renderOptions().data || !rect().contains(pos.toPoint()) ||
         (m_staticLegend->isVisible() && m_staticLegend->geometry().contains(pos.toPoint()))) return {};
+    if (m_staticHistogram->m_batches.front().empty()) return {};
 
     const auto matrix = camera().getProjectionMatrix() * camera().getViewMatrix();
     bool invertible = false;
@@ -1024,12 +1090,62 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
     const auto phaseLast = bound(data.phaseEdges, maximum.x(), true);
     const auto amplitudeFirst = bound(data.amplitudeEdges, minimum.y(), false);
     const auto amplitudeLast = bound(data.amplitudeEdges, maximum.y(), true);
+    if (phaseFirst == phaseLast || amplitudeFirst == amplitudeLast) return {};
     std::optional<HistogramCell> result;
     double bestDistance = std::numeric_limits<double>::infinity();
+    const auto visible = [&](std::uint64_t count) {
+        return count != 0 && m_staticHistogram->colorScale().color(count).alphaF() != 0.0;
+    };
+    // 正交且轴对齐时，两轴的屏幕距离可独立计算。小范围和一般投影沿用逐点裁剪。
+    const auto phases = phaseLast - phaseFirst, amplitudes = amplitudeLast - amplitudeFirst;
+    // 限制临时数组大小，避免在细长的稀疏区域花更多时间排序。
+    const auto shorter = std::min(phases, amplitudes), longer = std::max(phases, amplitudes);
+    if (shorter >= 4 && longer <= 2048 && longer <= 16 * shorter && phases * amplitudes >= 64 &&
+        matrix(0, 1) == 0 && matrix(1, 0) == 0 && matrix(2, 0) == 0 && matrix(2, 1) == 0 &&
+        matrix(3, 0) == 0 && matrix(3, 1) == 0 && matrix(3, 3) == 1 &&
+        std::all_of(matrix.constData(), matrix.constData() + 16, [](float v) { return std::isfinite(v); })) {
+        if (std::abs(matrix(2, 3)) > 1.0f) return {};
+        struct Candidate { double squared; std::size_t index; };
+        QVarLengthArray<Candidate, 64> xs, ys;
+        const auto collect = [&](auto& out, const auto& edges, auto first, auto last, bool horizontal) {
+            out.reserve(last - first);
+            for (auto i = first; i < last; ++i) {
+                const auto center = centerPosition(edges, i);
+                const auto clip = matrix * QVector4D(horizontal ? center : 0, horizontal ? 0 : center, 0, 1);
+                const float value = horizontal ? clip.x() : clip.y();
+                if (!std::isfinite(value) || std::abs(value) > 1.0f) continue;
+                const double delta = horizontal ? (value + 1.0) * width() / 2.0 - pos.x()
+                                                : (1.0 - value) * height() / 2.0 - pos.y();
+                if (std::abs(delta) <= radius) out.append({delta * delta, i});
+            }
+            std::sort(out.begin(), out.end(), [](auto a, auto b) {
+                return a.squared != b.squared ? a.squared < b.squared : a.index > b.index;
+            });
+        };
+        collect(xs, data.phaseEdges, phaseFirst, phaseLast, true);
+        collect(ys, data.amplitudeEdges, amplitudeFirst, amplitudeLast, false);
+        if (ys.isEmpty()) return {};
+        // 原顺序为 phase-major，等距时取排在最后的可见格。透明格不能缩小搜索半径。
+        for (const auto x : xs) {
+            const double lower = x.squared + ys.front().squared;
+            if (lower > bestDistance) break;
+            if (result && lower == bestDistance && x.index < result->phaseBin) continue;
+            for (const auto y : ys) {
+                const double distance = x.squared + y.squared;
+                if (distance > bestDistance) break;
+                if (result && distance == bestDistance && (x.index < result->phaseBin ||
+                    (x.index == result->phaseBin && y.index <= result->amplitudeBin))) continue;
+                if (!visible(data.counts[x.index * data.amplitudeBins + y.index])) continue;
+                bestDistance = distance;
+                result = m_staticHistogram->cell(x.index, y.index);
+            }
+        }
+        return result;
+    }
     for (auto p = phaseFirst; p < phaseLast; ++p) {
         for (auto a = amplitudeFirst; a < amplitudeLast; ++a) {
             const auto count = data.counts[p * data.amplitudeBins + a];
-            if (count == 0 || m_staticHistogram->colorScale().color(count).alphaF() == 0.0) continue;
+            if (count == 0) continue;
             auto clip = matrix * QVector4D(centerPosition(data.phaseEdges, p),
                 centerPosition(data.amplitudeEdges, a), 0.0f, 1.0f);
             if (clip.w() <= 1e-8f || std::abs(clip.x()) > clip.w() ||
@@ -1040,7 +1156,7 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
             // GL_POINTS 当前绘制方形点；不能把整个非零网格都当成点。
             if (std::abs(dx) > radius || std::abs(dy) > radius) continue;
             const double distance = dx * dx + dy * dy;
-            if (distance <= bestDistance) {
+            if (distance <= bestDistance && visible(count)) {
                 bestDistance = distance;
                 result = m_staticHistogram->cell(p, a);
             }

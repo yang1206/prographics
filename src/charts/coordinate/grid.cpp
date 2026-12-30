@@ -108,6 +108,10 @@ namespace ProGraphics {
   }
 
   void Grid::setConfig(const Config &config) {
+    // 自定义位置可能仍与调用方共享可写存储，不能据此断定已上传的顶点未变。
+    const auto regular = [](const PlaneConfig& plane) { return !plane.positions1 && !plane.positions2; };
+    if (m_initialized && !m_batchDirty && regular(config.xy) && regular(config.xz) &&
+        regular(config.yz) && m_config == config) return;
     m_config = config;
     // Primitive2D 构造时会初始化 GL 函数；配置可在鼠标事件中更新，几何在当前 GL 绘制中再重建。
     m_batchDirty = true;
@@ -139,21 +143,30 @@ namespace ProGraphics {
     }
 
     if (planeConfig.positions1 || planeConfig.positions2) {
+      // 同一平面的显式网格使用相同颜色和线宽。保留各端点原顺序，合并为一组独立线段。
+      std::vector<QVector3D> points;
       const auto append=[&](const QVector<float>& positions,const QVector3D& direction,const QVector3D& along) {
         for (float pos:positions) {
           if (!std::isfinite(pos) || pos<0 || pos>m_config.size) continue;
-          auto& line=nextGridLine(lines,used);
-          line.setPoints(direction*pos,direction*pos+along*m_config.size);
-          line.setColor(planeConfig.majorColor);
-          Primitive2DStyle style; style.lineWidth=planeConfig.thickness;
-          line.setStyle(style);
+          points.push_back(direction*pos);
+          points.push_back(direction*pos+along*m_config.size);
         }
       };
       if (planeConfig.positions1) append(*planeConfig.positions1,dir1,dir2);
       if (planeConfig.positions2) append(*planeConfig.positions2,dir2,dir1);
+      if (!points.empty()) {
+        auto& line=nextGridLine(lines,used);
+        line.setLines(points);
+        line.setColor(planeConfig.majorColor);
+        Primitive2DStyle style; style.lineWidth=planeConfig.thickness;
+        line.setStyle(style);
+      }
       finishGridLines(lines,used);
       return;
     }
+
+    // setPoints 不会清除批量端点；切回普通网格前恢复首条线的单线模式。
+    if (!lines.empty()) lines.front()->setLines({});
 
     // 只生成第一象限的网格
     float spacing = planeConfig.spacing;
@@ -300,40 +313,40 @@ namespace ProGraphics {
     fill(m_config.xz, x, z);
 
     // 添加所有可见的网格线到批处理中
-    for (const auto &line: m_xyGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
+    // 每条线只有两个端点，按原叠色顺序先写三面网格，再写正弦波。
+    const auto groups = {&m_xyGridLines, &m_xzGridLines, &m_yzGridLines,
+                         &m_xySineWaveLines, &m_xzSineWaveLines, &m_yzSineWaveLines};
+    size_t capacity = 0;
+    for (const auto* group : groups) capacity += group->size();
+    std::vector<float> vertices;
+    vertices.reserve(capacity * 2 * 7);
+    for (const auto* group : groups) {
+      // 显式位置合并在首个 Line2D，普通网格和正弦波仍直接取单线端点。
+      if ((group==&m_xyGridLines && (m_config.xy.positions1 || m_config.xy.positions2)) ||
+          (group==&m_xzGridLines && (m_config.xz.positions1 || m_config.xz.positions2)) ||
+          (group==&m_yzGridLines && (m_config.yz.positions1 || m_config.yz.positions2))) {
+        if (!group->empty() && group->front()->isVisible()) {
+          if (vertices.empty()) group->front()->getVertexData(vertices);
+          else {
+            std::vector<float> packed;
+            group->front()->getVertexData(packed);
+            vertices.insert(vertices.end(),packed.begin(),packed.end());
+          }
+        }
+        continue;
+      }
+      for (const auto& line : *group) {
+        if (!line->isVisible()) continue;
+        const auto& a = line->start();
+        const auto& b = line->end();
+        const auto c = line->color();
+        vertices.insert(vertices.end(), {
+            a.x(), a.y(), a.z(), c.x(), c.y(), c.z(), c.w(),
+            b.x(), b.y(), b.z(), c.x(), c.y(), c.z(), c.w()});
       }
     }
-
-    for (const auto &line: m_xzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-
-    for (const auto &line: m_yzGridLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-
-    // 后渲染正弦波
-    for (const auto &line: m_xySineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-    for (const auto &line: m_xzSineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
-    for (const auto &line: m_yzSineWaveLines) {
-      if (line->isVisible()) {
-        line->addToRenderBatch(*m_batchRenderer);
-      }
-    }
+    if (!vertices.empty())
+      m_batchRenderer->add(vertices, static_cast<int>(vertices.size() / 7), GL_LINES);
 
     m_batchRenderer->end();
     m_batchDirty = false;

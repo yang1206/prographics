@@ -11,6 +11,44 @@
 } } while (false)
 
 namespace {
+void checkDisplayLineCount(bool render) {
+    ProGraphics::PRPSChart chart;
+    chart.pause(false);
+    chart.setPhasePoint(4);
+    chart.setFixedRange(-75, -30);
+    chart.setDisplayLineCount(0);
+    chart.addCycleData({-61, -42, -52, -66});
+    QImage full;
+    if (render) {
+        chart.setFormat(ProGraphics::chartSurfaceFormat());
+        chart.setAttribute(Qt::WA_DontShowOnScreen);
+        chart.resize(640, 480);
+        chart.show();
+        QApplication::processEvents();
+        full = chart.grabFramebuffer();
+        CHECK(!full.isNull());
+    }
+    for (int requested : {0, -1, 4, 5, 5}) {
+        chart.setDisplayLineCount(requested);
+        CHECK(chart.displayLineCount() == requested);
+        if (render) CHECK(chart.grabFramebuffer() == full);
+    }
+    chart.setPhasePoint(10);
+    CHECK(chart.displayLineCount() == 5);
+    chart.addCycleData({-49, -41, -45, -49, -52, -39, -42, -51, -55, -40});
+    if (render) {
+        const auto reduced = chart.grabFramebuffer();
+        chart.setDisplayLineCount(0);
+        CHECK(chart.grabFramebuffer() != reduced);
+        chart.setDisplayLineCount(5);
+        chart.setDisplayLineCount(5);
+        CHECK(chart.grabFramebuffer() == reduced);
+    }
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare({})));
+    chart.setDisplayLineCount(8);
+    CHECK(chart.displayLineCount() == 5);
+}
+
 class LayoutProbe : public ProGraphics::PRPSChart {
 public:
     // Exercise the same viewport update as resizeGL without creating a GL context.
@@ -73,6 +111,25 @@ public:
     }
 };
 
+void checkLargeEventPicking() {
+    LayoutProbe chart;
+    chart.setViewport(1280, 720);
+    chart.setAdaptiveLayoutEnabled(true);
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.assign(4096, {180.0, -35.0, 0.5, 123});
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+    for (int view = 0; view < 2; ++view) {
+        const auto inside = chart.project({3, 1.5f, 3});
+        const auto hit = chart.pickStaticEvent(inside, 0.5);
+        CHECK(hit && hit->index == 0);
+        const QPointF corner(1, 1);
+        CHECK(!chart.pickStaticEvent(corner, 1));
+        const auto distant = chart.pickStaticEvent(corner, 1e20);
+        CHECK(distant && distant->index == 0);
+        chart.rotateAndZoom();
+    }
+}
+
 void checkFraming(LayoutProbe& chart) {
     const auto m = chart.chartMatrices();
     const float aspect = static_cast<float>(chart.width()) / chart.height();
@@ -96,6 +153,53 @@ void checkFraming(LayoutProbe& chart) {
             }
         }
     }
+}
+
+// Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
+void checkStaticEventReuse() {
+    LayoutProbe chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    chart.setRenderProfilingEnabled(true);
+
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.push_back({270.0, -17.5, 0.5, 123});
+    const auto checkFirst = [&] {
+        const auto hit = chart.pickStaticEvent(chart.project({4.5f, 2.25f, 3.0f}), 0.5);
+        CHECK(hit && hit->index == 0 && hit->event.sourceEventId == 123);
+    };
+    const auto first = ProGraphics::PRPSEventSnapshot::prepare(data);
+    CHECK(first && chart.setStaticEvents(first));
+    CHECK(chart.setStaticEvents(first)); // First upload still pending.
+    const auto image = chart.grabFramebuffer();
+    CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    checkFirst();
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image);
+    CHECK(chart.renderDiagnostics().staticSubmissions == 3);
+    CHECK(chart.renderDiagnostics().staticUploads == 1);
+    checkFirst();
+
+    data.events.front() = {90.0, -35.0, 0.5, 456};
+    const auto second = ProGraphics::PRPSEventSnapshot::prepare(data);
+    CHECK(second && chart.setStaticEvents(second));
+    CHECK(chart.grabFramebuffer() != image && chart.renderDiagnostics().staticUploads == 2);
+    const auto hit = chart.pickStaticEvent(chart.project({1.5f, 1.5f, 3.0f}), 0.5);
+    CHECK(hit && hit->event.sourceEventId == 456);
+    chart.clearStaticEvents();
+    CHECK(chart.grabFramebuffer() != image && !chart.staticEvents());
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 3);
+    chart.useRealtimeData();
+    CHECK(chart.grabFramebuffer() != image && !chart.staticEvents());
+    CHECK(chart.setStaticEvents(first));
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
+    checkFirst();
 }
 
 void checkPicking(const LayoutProbe& chart) {
@@ -215,6 +319,7 @@ int main(int argc, char** argv) {
     const auto original = chart.camera();
     CHECK(chart.chartMatrices().view == original.getViewMatrix());
     chart.setTicksOffset('x', {0, 0, 0.75f});
+    checkLargeEventPicking();
     chart.setAdaptiveLayoutEnabled(true);
     CHECK(chart.isAdaptiveLayoutEnabled());
     checkFraming(chart);
@@ -257,10 +362,12 @@ int main(int argc, char** argv) {
     CHECK(std::abs(chart.camera().getAspectRatio() - 800.0f / 450.0f) < 1e-5f);
     CHECK(chart.config().ticks.x.offset == QVector3D(0, 0, 0.75f));
 
+    checkDisplayLineCount(app.arguments().contains("--gl"));
     chart.setDisplayMode(ProGraphics::Coordinate3D::DisplayMode3D::BestFit);
     chart.rotateAndZoom();
     const auto manualView = chart.chartMatrices().view;
     chart.setAdaptiveLayoutEnabled(true);
     chart.setAdaptiveLayoutEnabled(false);
     CHECK(chart.chartMatrices().view == manualView);
+    if (app.arguments().contains("--gl")) checkStaticEventReuse();
 }

@@ -5,6 +5,9 @@
 #include <cstdint>
 #include <deque>
 #include <vector>
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+#include <emmintrin.h>
+#endif
 
 namespace ProGraphics {
 
@@ -16,7 +19,46 @@ public:
     static bool finiteBounds(const std::vector<float>& data, LinearScale::Range& out) {
         float min = std::numeric_limits<float>::infinity();
         float max = -std::numeric_limits<float>::infinity();
-        for (float value : data) {
+        std::size_t i = 0;
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+        if (data.size() >= 8) {
+            const __m128 positive = _mm_set1_ps(min), negative = _mm_set1_ps(max);
+            const __m128i exponent = _mm_castps_si128(positive);
+            __m128 low = positive, high = negative;
+            for (; i + 4 <= data.size(); i += 4) {
+                const __m128 values = _mm_loadu_ps(data.data() + i);
+                // 指数全为 1 的通道用归约的单位元替换，NaN 和无穷都不参与比较。
+                const auto bits = _mm_and_si128(_mm_castps_si128(values), exponent);
+                const auto invalid = _mm_castsi128_ps(_mm_cmpeq_epi32(bits, exponent));
+                const auto finite = _mm_andnot_ps(invalid, values);
+                low = _mm_min_ps(_mm_or_ps(finite, _mm_and_ps(invalid, positive)), low);
+                high = _mm_max_ps(_mm_or_ps(finite, _mm_and_ps(invalid, negative)), high);
+            }
+            float lows[4], highs[4];
+            _mm_storeu_ps(lows, low);
+            _mm_storeu_ps(highs, high);
+            for (int lane = 0; lane < 4; ++lane) {
+                min = std::min(min, lows[lane]);
+                max = std::max(max, highs[lane]);
+            }
+            // 每个通道相等时保留旧值；仅不同通道出现异号零时需找首个零。
+            if (min == 0 || max == 0) {
+                const auto lanes = min == 0 ? low : high;
+                const int zeros = _mm_movemask_ps(_mm_cmpeq_ps(lanes, _mm_setzero_ps()));
+                const int negatives = zeros & _mm_movemask_ps(lanes);
+                if (negatives && negatives != zeros) {
+                    const auto end = data.begin() + i;
+                    const auto zero = std::find(data.begin(), end, 0.0f);
+                    if (zero != end) {
+                        if (min == 0) min = *zero;
+                        if (max == 0) max = *zero;
+                    }
+                }
+            }
+        }
+#endif
+        for (; i < data.size(); ++i) {
+            const float value = data[i];
             if (!std::isfinite(value)) continue;
             min = std::min(min, value);
             max = std::max(max, value);

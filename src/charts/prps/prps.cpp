@@ -295,6 +295,8 @@ void PRPSChart::initializeGLObjects() {
     m_staticEventsDirty = true;
     m_staticEventsFailed = false;
     for (auto& group : m_lineGroups) group->instanceBufferDirty = true;
+    // VAO 依赖创建时的上下文，重新初始化时不能沿用原绘制器。
+    m_phaseAmplitudePlaneDrawers.clear();
     syncPhaseAmplitudePlaneDrawers();
 }
 
@@ -381,7 +383,8 @@ bool PRPSChart::hasVisiblePhaseAmplitudePlaneLines() const {
 
 void PRPSChart::setPhaseAmplitudePlaneLines(const std::vector<PhaseAmplitudePlaneLine>& lines) {
     m_phaseAmplitudePlaneSpecs = lines;
-    if (isValid()) {
+    // 绘制时按下标更新端点、颜色和线宽。新上下文仍由 initializeGLObjects 全量重建。
+    if (m_phaseAmplitudePlaneDrawers.size() != lines.size() && isValid()) {
         makeCurrent();
         syncPhaseAmplitudePlaneDrawers();
         doneCurrent();
@@ -400,13 +403,11 @@ void PRPSChart::clearPhaseAmplitudePlaneLines() {
 }
 
 void PRPSChart::syncPhaseAmplitudePlaneDrawers() {
-    m_phaseAmplitudePlaneDrawers.clear();
-
-    if (m_phaseAmplitudePlaneSpecs.empty()) {
-        return;
-    }
-
-    for (const auto& spec : m_phaseAmplitudePlaneSpecs) {
+    // 端点、颜色和线宽在每次绘制前按当前规格设置，只需增减末尾的绘制器。
+    const auto count = m_phaseAmplitudePlaneSpecs.size();
+    if (m_phaseAmplitudePlaneDrawers.size() > count) m_phaseAmplitudePlaneDrawers.resize(count);
+    for (auto i = m_phaseAmplitudePlaneDrawers.size(); i < count; ++i) {
+        const auto& spec = m_phaseAmplitudePlaneSpecs[i];
         auto ln = std::make_unique<Line2D>(
             QVector3D(0.0f, 0.0f, 0.0f),
             QVector3D(PRPSConstants::GL_AXIS_LENGTH, 0.0f, 0.0f),
@@ -789,6 +790,7 @@ bool PRPSChart::setStaticEvents(PRPSEventSnapshot::Ptr snapshot) {
         m_realtimeCoordinateConfig = config();
     }
     const auto previousRange = getCurrentRange();
+    const bool sourceChanged = snapshot != m_staticEvents;
     m_staticEvents = std::move(snapshot);
     m_staticPickCandidate = false;
     m_dataMode = ChartDataMode::StaticSnapshot;
@@ -804,7 +806,8 @@ bool PRPSChart::setStaticEvents(PRPSEventSnapshot::Ptr snapshot) {
     OfflineView::configureAxis(axes.ticks.y, axes.names.y, d.amplitude);
     OfflineView::configureAxis(axes.ticks.z, axes.names.z, d.sequence);
     setConfig(axes);
-    m_staticEventsDirty = true;
+    // 同一不可变快照可复用已上传的实例。保留待上传状态，上传或绘制失败后允许重试。
+    m_staticEventsDirty = m_staticEventsDirty || sourceChanged || m_staticEventsFailed;
     m_staticEventsFailed = false;
     m_staticEmptyLabel->setText(QStringLiteral("暂无事件数据"));
     m_staticEmptyLabel->setVisible(m_staticEvents->empty());
@@ -876,6 +879,39 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     }
 }
 
+// 所有静态线段都在 [0,size]³ 内。仅当八个角点严格位于同一个容差平面外侧时排除。
+static bool outsideEventCube(const QMatrix4x4& matrix, const QPointF& pos, double tolerance,
+                             int width, int height) {
+    if (width <= 0 || height <= 0 || tolerance >= std::min(width, height) ||
+        !std::isfinite(pos.x()) || !std::isfinite(pos.y())) return false;
+    constexpr float size = PRPSConstants::GL_AXIS_LENGTH;
+    double scale = 1.0;
+    for (int i = 0; i < 16; ++i) {
+        const double v = matrix.constData()[i];
+        if (!std::isfinite(v)) return false;
+        scale += std::abs(v) * size;
+    }
+    if (scale > std::numeric_limits<float>::max() / 16) return false;
+    // 使用原矩阵绝对值之和估算变换、线段裁剪和透视除法的舍入裕量，避免消去误差。
+    const double guard = 64 * std::numeric_limits<float>::epsilon() * scale;
+    const double left = 2 * (pos.x() - tolerance) / width - 1;
+    const double right = 2 * (pos.x() + tolerance) / width - 1;
+    const double bottom = 1 - 2 * (pos.y() + tolerance) / height;
+    const double top = 1 - 2 * (pos.y() - tolerance) / height;
+    bool before = true, after = true, below = true, above = true;
+    for (float x : {0.f, size}) for (float y : {0.f, size}) for (float z : {0.f, size}) {
+        const auto clip = matrix * QVector4D(x, y, z, 1.f);
+        const double w = clip.w();
+        if (w <= guard || w + clip.z() <= guard) return false;
+        before &= clip.x() < left * w - guard;
+        after  &= clip.x() > right * w + guard;
+        below  &= clip.y() < bottom * w - guard;
+        above  &= clip.y() > top * w + guard;
+        if (!before && !after && !below && !above) return false;
+    }
+    return true;
+}
+
 std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, double tolerance) const {
     if (m_dataMode != ChartDataMode::StaticSnapshot || !m_staticEvents || m_staticEventsFailed ||
         !renderOptions().data || !std::isfinite(tolerance) || tolerance < 0.0 || !rect().contains(pos.toPoint())) return {};
@@ -898,6 +934,8 @@ std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, dou
     double bestDistance = tolerance * tolerance;
     double bestDepth = std::numeric_limits<double>::infinity();
     std::optional<StaticEventHit> result;
+    if (m_staticEvents->m_instances.size() >= 256 &&
+        outsideEventCube(matrix, pos, tolerance, width(), height())) return {};
     const auto& instances = m_staticEvents->m_instances;
     const auto test = [&](std::size_t i) {
         const auto& instance = instances[i];

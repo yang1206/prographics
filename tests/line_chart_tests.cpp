@@ -69,9 +69,96 @@ void testLegendButtons() {
     CHECK(chart.setSeriesVisible("CH3",true) && !button->isChecked());
     button->click();
     CHECK(button->isChecked() && action->toolTip()==tip);
+
+    // A filter selects IDs, not button order. Retained actions keep their state.
+    button->click();
+    chart.setLegendEnabled(true, {"CH7","CH3","CH7","ch1","missing"});
+    CHECK(bar->actions().size()==2 && bar->actions().front()==action);
+    CHECK(bar->actions().back()->objectName()=="legend.CH7");
+    CHECK(chart.setSeries(batch) && !action->isChecked());
+    CHECK(bar->actions().size()==2);
+    chart.setLegendEnabled(true, {});
+    CHECK(chart.setSeries(batch) && bar->actions().isEmpty());
+    chart.setLegendEnabled(true);
+    CHECK(bar->actions().size()==batch.size());
+    for (int i=0;i<batch.size();++i)
+        CHECK(bar->actions().at(i)->objectName()=="legend."+batch.at(i).id);
+}
+
+void testSeriesLookup() {
+    LineChart chart;
+    QVector<LineChart::Series> batch(3);
+    for (int i=0;i<batch.size();++i) {
+        batch[i].id=QString::number(i);
+        batch[i].y={double(i),double(i+1)};
+    }
+    auto& original=batch[2];
+    CHECK(chart.setSeries(batch));
+    original.id="renamed";
+    CHECK(chart.series().at(2).id=="2" && !chart.setCursor(0,"renamed",1));
+    original.id="2";
+    CHECK(chart.setCursor(0,"2",1));
+    int changes=0;
+    QObject::connect(&chart,&LineChart::cursorsChanged,[&]{ ++changes; });
+    auto bad=batch;
+    bad[0].id="new";
+    bad[2].id=bad[1].id;
+    CHECK(!chart.setSeries(bad));
+    bad[2].id="other";
+    bad[2].y[1]=std::numeric_limits<double>::quiet_NaN();
+    CHECK(!chart.setSeries(bad));
+    CHECK(!chart.setCursor(0,"new",0) && !chart.setSeriesVisible("other",false));
+    CHECK(!chart.setSeriesColor("missing",Qt::red) && !chart.setSeriesColor("0",QColor()));
+    CHECK(changes==0 && chart.cursor(0) && chart.cursor(0)->y==3);
+
+    // A write must detach shared series without invalidating the lookup or changing the source.
+    const auto shared=chart.series();
+    CHECK(chart.setSeriesColor("2",Qt::red));
+    CHECK(chart.series().at(2).color==Qt::red && shared.at(2).color!=Qt::red);
+    CHECK(chart.setSeriesVisible("2",false) && !chart.cursor(0));
+    CHECK(changes==1 && shared.at(2).visible && batch.at(2).visible);
+    CHECK(chart.setSeriesVisible("2",true) && chart.cursor(0) && changes==2);
+
+    batch.swapItemsAt(0,2);
+    batch[0].y[1]=42;
+    CHECK(chart.setSeries(batch) && chart.cursor(0) && chart.cursor(0)->y==42);
+    CHECK(chart.setSeriesColor("2",Qt::green) && chart.series().first().color==Qt::green);
+    CHECK(batch.at(0).color!=Qt::green);
+    CHECK(chart.setSeries({batch.at(1)}) && !chart.cursor(0));
+    CHECK(!chart.setSeriesColor("2",Qt::red) && !chart.setSeriesVisible("0",false));
+    chart.clear();
+    CHECK(!chart.setCursor(0,"1",0) && !chart.setSeriesVisible("1",false));
+    CHECK(chart.setSeries(batch) && !chart.cursor(0));
 }
 
 void testPanels() {
+    {
+        int changes=0;
+        LineChart fixed;
+        fixed.resize(800,400);
+        CHECK(fixed.setPanelGrid(1,2));
+        fixed.setLinkedAxes({});
+        QObject::connect(&fixed,&LineChart::viewRangeChanged,[&]{++changes;});
+        // Even the default range initializes an empty panel before its first frame.
+        CHECK(fixed.setPanelRange(0,{0,1},{0,1}));
+        QVector<LineChart::Series> data(2);
+        data[0].id="A"; data[1].id="B";
+        data[0].y=data[1].y={-4,0,4};
+        CHECK(fixed.setSeries(data));
+        CHECK(fixed.panelRange(0)==QRectF(0,0,1,1));
+        CHECK(fixed.panelRange(1)!=fixed.panelRange(0));
+        fixed.setLinkedAxes(Qt::Horizontal|Qt::Vertical);
+        CHECK(fixed.panelRange(1)==fixed.panelRange(0));
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==3);
+        const auto before=fixed.panelPlotRect(1);
+        fixed.resize(1400,400);
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==4);
+        CHECK(fixed.panelPlotRect(1).width()>before.width());
+        const auto resized=fixed.panelPlotRect(1);
+        fixed.setAxisThickness('x',16);
+        CHECK(fixed.setPanelRange(1,{0,1},{0,1}) && changes==5);
+        CHECK(fixed.panelPlotRect(1)!=resized);
+    }
     LineChart grid;
     grid.resize(1280,960);
     CHECK(grid.setPanelGrid(4,2));
@@ -135,6 +222,28 @@ void testPanels() {
     CHECK(grid.panelPlotRect(0).width()>grid.panelPlotRect(1).width());
     CHECK(grid.setPanelWeights({1,1,1,1},{1,2}));
     CHECK(grid.panelPlotRect(0).width()<grid.panelPlotRect(1).width());
+    auto* overlay=grid.findChild<QWidget*>(Qt::FindDirectChildrenOnly);
+    CHECK(overlay);
+    overlay->resize(grid.size()); // Hidden widgets defer resize events until the first render.
+    const auto timeImage=[&] {
+        QImage image(overlay->size(),QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        overlay->render(&image,{},{},QWidget::RenderFlags{});
+        return image;
+    };
+    grid.setTimeCursor({});
+    const auto blank=timeImage();
+    grid.setTimeCursor(10);
+    const auto left=timeImage();
+    CHECK(left!=blank);
+    grid.setTimeCursor(35);
+    CHECK(timeImage()!=left);
+    grid.setTimeCursor(43);
+    CHECK(timeImage()==blank);
+    grid.setTimeCursor(10);
+    CHECK(timeImage()==left);
+    grid.setTimeCursor({});
+    CHECK(timeImage()==blank);
     CHECK(grid.maximizePanel(3) && !grid.panelPlotRect(1).isValid());
     CHECK(grid.maximizePanel(-1) && grid.panelPlotRect(1).isValid());
     grid.clear();
@@ -142,10 +251,64 @@ void testPanels() {
     CHECK(grid.setPanelGrid(0,0));
 }
 
+void testCursorSearch() {
+    LineChart chart;
+    chart.resize(900,480);
+    LineChart::Series a,b;
+    a.id="uniform"; b.id="irregular";
+    for (int i=0;i<512;++i) {
+        a.y.append(std::sin(i*0.1));
+        b.x.append(double(i/4)*4);
+        b.y.append(std::cos(i*0.17));
+    }
+    CHECK(chart.setSeries({a,b}));
+    CHECK(chart.setViewRange({20,490},{-0.8,0.8}));
+    const auto plot=chart.plotRect();
+    const double drag=std::hypot(chart.width(),chart.height());
+    // Compare hover and Alt-drag with an exhaustive screen-space search, including clipped points.
+    for (int k=0;k<=40;++k) {
+        const QPointF pos(plot.left()+plot.width()*k/40,plot.center().y()+100*std::sin(k));
+        for (double radius : {8.0,drag}) {
+            double best=radius*radius;
+            QString id;
+            qsizetype index=-1;
+            for (const auto& s:chart.series()) {
+                for (qsizetype i=0;i<s.y.size();++i) {
+                    const auto pixel=chart.mapFromChart({s.x.isEmpty()?double(i):s.x[i],s.y[i]}).value();
+                    const auto delta=pixel-pos;
+                    const double d=QPointF::dotProduct(delta,delta);
+                    if (plot.contains(pixel) && d<=best) { best=d; id=s.id; index=i; }
+                }
+            }
+            const auto hit=chart.sampleAt(pos,radius);
+            CHECK(bool(hit)==(index>=0));
+            if (hit) CHECK(hit->seriesId==id && hit->index==index);
+        }
+    }
+    a.x=b.x={200,200,200,300};
+    a.y=b.y={0,0,0,0};
+    CHECK(chart.setSeries({a,b}));
+    const auto pos=chart.mapFromChart({201,0}).value();
+    const auto tie=chart.sampleAt(pos,drag);
+    CHECK(tie && tie->seriesId==b.id && tie->index==2);
+    chart.setCursorsEnabled(true);
+    mouse(chart,QEvent::MouseButtonPress,pos,Qt::LeftButton,Qt::LeftButton,Qt::AltModifier);
+    CHECK(chart.cursor(0) && chart.cursor(0)->seriesId==b.id && chart.cursor(0)->index==2);
+    mouse(chart,QEvent::MouseButtonRelease,pos,Qt::LeftButton,{});
+    b.x.fill(200);
+    b.y={-1,0,0,1};
+    CHECK(chart.setSeries({b}));
+    const auto vertical=chart.sampleAt(pos,drag);
+    CHECK(vertical && vertical->index==2);
+    CHECK(!chart.sampleAt(pos,0));
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    testCursorSearch();
     testLegendButtons();
     testPanels();
+    testSeriesLookup();
     LineChart manual;
     CHECK(manual.setViewRange({100,200},{-5,5}));
     LineChart::Series initial; initial.id="initial"; initial.y={0,1};
@@ -185,10 +348,36 @@ int main(int argc, char** argv) {
     };
     const auto noHover=overlayImage();
     mouse(c,QEvent::MouseMove,*pixel,Qt::NoButton,{});
-    CHECK(overlayImage()!=noHover);
+    const auto firstHover=overlayImage();
+    CHECK(firstHover!=noHover);
+    mouse(c,QEvent::MouseMove,c.mapFromChart({18,0}).value(),Qt::NoButton,{});
+    const auto edgeHover=overlayImage();
+    CHECK(edgeHover!=noHover && edgeHover!=firstHover);
+    mouse(c,QEvent::MouseMove,c.mapFromChart({14,0}).value(),Qt::NoButton,{});
+    CHECK(overlayImage()==noHover);
+    mouse(c,QEvent::MouseMove,*pixel,Qt::NoButton,{});
+    CHECK(overlayImage()==firstHover);
     QEvent leave(QEvent::Leave); QApplication::sendEvent(&c,&leave);
     CHECK(c.setSeries({uniform}));
     CHECK(overlayImage()==noHover); // A new frame must not resurrect the old tooltip.
+
+    // Repeated requests keep notifying observers, even while the A/B overlay is hidden.
+    int cursorChanges=0;
+    const auto connection=QObject::connect(&c,&LineChart::cursorsChanged,[&]{++cursorChanges;});
+    CHECK(c.setCursor(0,"pulse",2));
+    CHECK(c.cursor(0) && c.cursor(0)->index==2 && overlayImage()==noHover);
+    c.setCursorsEnabled(true);
+    const auto shown=overlayImage();
+    CHECK(shown!=noHover);
+    CHECK(c.setCursor(0,"pulse",2) && overlayImage()==shown);
+    CHECK(c.setCursor(1,"pulse",1) && overlayImage()!=shown);
+    CHECK(c.setCursor(0,"pulse",3) && c.cursor(0) && c.cursor(0)->index==3);
+    c.clearCursors();
+    c.clearCursors();
+    CHECK(!c.cursor(0) && !c.cursor(1) && overlayImage()==noHover);
+    c.setCursorsEnabled(false);
+    CHECK(cursorChanges==8);
+    QObject::disconnect(connection);
 
     // Zoom must preserve the data under the mouse, and the other axis.
     const QPointF anchor = c.mapFromChart({12,4}).value();
@@ -218,6 +407,27 @@ int main(int argc, char** argv) {
     uniform.y[2] = 12;
     CHECK(c.setSeries({uniform}));
     near(c.xRange().min,preservedX.min); near(c.yRange().max,preservedY.max);
+
+    // Exact vertical radius and ties must remain inclusive after a failed replacement.
+    LineChart::Series lower,upper,empty;
+    lower.id="low"; upper.id="high"; empty.id="empty";
+    lower.y={-3,-3,-3}; upper.y={3,3,3};
+    CHECK(c.setSeries({lower,empty,upper}));
+    CHECK(c.setViewRange({0,2},{-5,5}));
+    lower.y={8,8,8};
+    CHECK(!c.setSeries({lower,lower}));
+    for (double y : {-3.,3.}) {
+        const auto sample=c.mapFromChart({1,y}).value();
+        const auto pos=sample+QPointF(0,y<0?-8:8);
+        const double radius=std::abs(sample.y()-pos.y());
+        const auto exact=c.sampleAt(pos,radius);
+        CHECK(exact && exact->index==1 && exact->y==y);
+        CHECK(!c.sampleAt(pos,std::nextafter(radius,0.)));
+    }
+    lower.y=upper.y;
+    CHECK(c.setSeries({lower,upper}));
+    const auto tied=c.sampleAt(c.mapFromChart({1,3}).value(),1);
+    CHECK(tied && tied->seriesId==upper.id);
 
     // The irregular path uses actual sorted X values, including duplicate X.
     LineChart::Series irregular;

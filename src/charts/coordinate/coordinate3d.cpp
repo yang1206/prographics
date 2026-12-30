@@ -1,5 +1,6 @@
 ﻿#include "prographics/charts/coordinate/coordinate3d.h"
 #include "prographics/charts/coordinate/axis.h"
+#include "axis_name_reuse_p.h"
 #include "prographics/charts/coordinate/grid.h"
 #include "prographics/charts/base/gl_widget.h"
 #include <QMouseEvent>
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <utility>
 #include "core/renderer/coordinate_text_layer_p.h"
+#include "tick_reuse_p.h"
 
 namespace ProGraphics {
   namespace {
@@ -659,6 +661,7 @@ void main() {
     Axis::Config axisConfig;
     axisConfig.length = m_config.size;
     axisConfig.frontEdges = usesFrontAxes();
+    if (m_textLayer && m_axisSystem->config().frontEdges != axisConfig.frontEdges) m_textLayer->invalidate();
 
     if (m_config.axis.enabled) {
       // X轴配置
@@ -737,8 +740,10 @@ void main() {
   void Coordinate3D::updateNameSystem() {
     if (!m_nameSystem)
       return;
-    if (m_textLayer) m_textLayer->invalidate();
-    if (usesFrontAxes()) return; // 在屏幕空间按实际轴线排版。
+    if (usesFrontAxes()) {
+      if (m_textLayer) m_textLayer->invalidate();
+      return;
+    }
 
     AxisName::Config nameConfig;
     nameConfig.size = m_config.size;
@@ -759,14 +764,17 @@ void main() {
     nameConfig.z.style = m_config.names.z.style;
 
     layoutAxisNames(nameConfig);
+    if (m_textLayer && !sameAxisNameLayout(m_nameSystem->config(), nameConfig)) m_textLayer->invalidate();
     m_nameSystem->setConfig(nameConfig);
   }
 
   void Coordinate3D::updateTickSystem() {
     if (!m_tickSystem)
       return;
-    if (m_textLayer) m_textLayer->invalidate();
-    if (usesFrontAxes()) return;
+    if (usesFrontAxes()) {
+      if (m_textLayer) m_textLayer->invalidate();
+      return;
+    }
 
     AxisTicks::Config tickConfig;
     tickConfig.size = m_config.size;
@@ -795,6 +803,8 @@ void main() {
     }
 
     layoutAxisTicks(tickConfig);
+    if (canReuseGeneratedTicks(m_tickSystem->config(), tickConfig)) return;
+    if (m_textLayer) m_textLayer->invalidate();
     m_tickSystem->setConfig(tickConfig);
   }
 
