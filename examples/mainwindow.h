@@ -3,9 +3,10 @@
 #include <QMainWindow>
 
 class DemoPage;
-class QLabel;
+class QListWidget;
+class QListWidgetItem;
 class QLineEdit;
-class QPushButton;
+class QToolButton;
 class QStackedWidget;
 
 class MainWindow final : public QMainWindow {
@@ -19,16 +20,18 @@ class MainWindow final : public QMainWindow {
     void resizeEvent(QResizeEvent* event) override;
 
   private:
-    void                         applyTheme(bool dark);
-    void                         updateNavigation();
-    QStackedWidget*              stack;
-    QWidget*                     sidebar;
-    QLineEdit*                   search;
-    QPushButton*                 theme;
-    QPushButton*                 brand;
-    QList<QLabel*>               headings;
-    QHash<QString, QPushButton*> buttons;
-    QHash<QString, DemoPage*>    pages;
-    bool                         dark = false;
-    const quint32                seed;
+    void                             applyTheme(bool dark);
+    void                             updateNavigation();
+    QStackedWidget*                  stack;
+    QWidget*                         sidebar;
+    QLineEdit*                       search;
+    QToolButton*                     theme;
+    QToolButton*                     brand;
+    QListWidget*                     navigation;
+    QListWidgetItem*                 emptySearch;
+    QList<QListWidgetItem*>          headings;
+    QHash<QString, QListWidgetItem*> items;
+    QHash<QString, DemoPage*>        pages;
+    bool                             dark = false;
+    const quint32                    seed;
 };

@@ -276,8 +276,13 @@ struct StressTestDialog::Impl {
             root->addWidget(hint);
         }
 
-        configuration = new QGroupBox("负载配置", owner);
+        configuration = page ? new QWidget(owner) : new QGroupBox("负载配置", owner);
         auto* config = new QGridLayout(configuration);
+        if (page) {
+            page->section("负载配置");
+            config->setContentsMargins(0, 0, 0, 0);
+            config->setVerticalSpacing(8);
+        }
         preset = new QComboBox(configuration);
         preset->addItems({"日常负载", "稠密高压", "稳态复用", "量程变动"});
         kind = new QComboBox(configuration);
@@ -360,7 +365,6 @@ struct StressTestDialog::Impl {
         actions->addWidget(hidden);
         actions->addStretch();
         if (page) {
-            startButton->setProperty("primary", true);
             startButton->setObjectName("startStress");
             hidden->setText("仅送入数据");
             page->tools->addLayout(actions);
@@ -418,7 +422,9 @@ struct StressTestDialog::Impl {
 
             status->setText("本次测试");
             auto* plan = new QLabel(owner);
-            plan->setObjectName("stressPlan");
+            auto font = plan->font();
+            font.setPixelSize(16);
+            plan->setFont(font);
             plan->setWordWrap(true);
             plan->setAlignment(Qt::AlignCenter);
             root->insertWidget(1, plan, 1);

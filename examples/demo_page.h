@@ -19,14 +19,13 @@ class DemoPage : public QWidget {
     QPushButton* report(ProGraphics::BaseGLWidget* chart, const QString& name = QStringLiteral("导出"));
     void         setOptionsVisible(bool visible);
     bool         isDemoActive() const;
-    void         setSource(const QString& file);
+    void         initialize(const QString& name, const QString& file);
     void         setDark(bool dark);
     QHBoxLayout* tools;
     QVBoxLayout* canvas;
     QVBoxLayout* options;
     QHBoxLayout* exports;
     QLabel*      tip;
-    QLabel*      title;
     QPushButton* settings;
   signals:
     void activeChanged(bool active);
@@ -36,5 +35,6 @@ class DemoPage : public QWidget {
     void hideEvent(QHideEvent*) override;
 
   private:
+    QLabel*  title;
     QWidget* preview;
 };

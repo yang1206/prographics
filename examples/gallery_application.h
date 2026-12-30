@@ -2,7 +2,6 @@
 
 #include <QApplication>
 #include <QFont>
-#include <QStyleFactory>
 #include "prographics/charts/base/gl_widget.h"
 
 namespace ProGraphics::Demo {
@@ -13,7 +12,6 @@ inline void prepareGraphics() {
 }
 
 inline void applyGalleryStyle(QApplication& app) {
-    QApplication::setStyle(QStyleFactory::create("Fusion"));
     QFont font = app.font();
 #ifdef Q_OS_WIN
     font.setFamily(QStringLiteral("Microsoft YaHei UI"));

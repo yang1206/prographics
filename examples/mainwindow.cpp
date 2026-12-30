@@ -1,7 +1,7 @@
 ﻿#include "mainwindow.h"
 #include <QApplication>
-#include <QButtonGroup>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRandomGenerator>
@@ -9,6 +9,9 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QStackedWidget>
+#include <QStyle>
+#include <QStyleHints>
+#include <QToolButton>
 #include <array>
 #include "demo_page.h"
 #include "line_chart_demo.h"
@@ -36,14 +39,18 @@ constexpr Entry entries[] = {
     {"live", "局部放电", "实时 PRPD / PRPS", "局放 自适应 量程 参考线", "phase_demo.cpp", Symbol::Pulse},
     {"offline", nullptr, "离线快照", "PRPD PRPS 选区 相幅 序列 周期 局放", "offline_demo.cpp", Symbol::Snapshot},
     {"stress", "开发工具", "性能压力测试", "PRPD PRPS 压测 FPS CSV", "stress_test_dialog.cpp", Symbol::Gauge}};
-QIcon symbol(Symbol s, QColor ink) {
+// 固定图标栏宽度，留白包含在图标内，标题始终从同一列开始。
+constexpr int iconWidth  = 32;
+constexpr int iconHeight = 20;
+QIcon         symbol(Symbol s, QColor ink) {
     const bool logo = s == Symbol::Brand;
-    const int  n    = logo ? 32 : 20;
-    QPixmap    pix(n * 3, n * 3);
+    const int  n    = logo ? 32 : iconHeight;
+    QPixmap    pix(iconWidth * 3, n * 3);
     pix.setDevicePixelRatio(3);
     pix.fill(Qt::transparent);
     QPainter p(&pix);
     p.setRenderHint(QPainter::Antialiasing);
+    p.translate((iconWidth - n) / 2., 0);
     if (logo) {
         p.setPen(Qt::NoPen);
         p.setBrush(QColor("#2963e8"));
@@ -122,6 +129,16 @@ QIcon symbol(Symbol s, QColor ink) {
     p.end();
     return QIcon(pix);
 }
+QToolButton* navigationButton() {
+    auto* button = new QToolButton;
+    button->setAutoRaise(true);
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    button->setIconSize({iconWidth, iconHeight});
+    button->setMinimumHeight(36);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    return button;
+}
+
 DemoPage* makePage(const QString& id, quint32 seed) {
     if (id == "live")
         return new PhaseDemo;
@@ -154,72 +171,80 @@ MainWindow::MainWindow(const QString& firstPage, quint32 waveformSeed) : seed(wa
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
     sidebar = new QWidget;
-    sidebar->setObjectName("sidebar");
+    sidebar->setBackgroundRole(QPalette::Base);
+    sidebar->setAutoFillBackground(true);
     root->addWidget(sidebar);
     auto* rail = new QVBoxLayout(sidebar);
     rail->setContentsMargins(12, 13, 12, 12);
     rail->setSpacing(8);
-    brand = new QPushButton(windowIcon(), "ProGraphics");
+    brand = navigationButton();
+    brand->setIcon(windowIcon());
+    QFont logoFont = brand->font();
+    logoFont.setPixelSize(17);
+    logoFont.setWeight(QFont::DemiBold);
+    brand->setFont(logoFont);
     brand->setIconSize({32, 32});
     brand->setObjectName("brand");
     brand->setFocusPolicy(Qt::NoFocus);
     brand->setToolTip("ProGraphics · 返回实时滚动");
-    connect(brand, &QPushButton::clicked, this, [this] { openPage("stream"); });
+    connect(brand, &QToolButton::clicked, this, [this] { openPage("stream"); });
     rail->addWidget(brand);
     search = new QLineEdit;
     search->setObjectName("filter");
+    search->setMinimumHeight(30);
+    search->setTextMargins(5, 0, 5, 0);
     search->setClearButtonEnabled(true);
     search->setAccessibleName("搜索示例");
     search->setPlaceholderText("搜索示例");
     search->setToolTip("搜索示例 (Ctrl+F)");
     rail->addWidget(search);
-    auto* scroll = new QScrollArea;
-    scroll->setObjectName("navigation");
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto* menu = new QWidget;
-    menu->setObjectName("navItems");
-    auto* nav = new QVBoxLayout(menu);
-    nav->setContentsMargins(0, 0, 0, 0);
-    nav->setSpacing(3);
-    auto* group = new QButtonGroup(menu);
+    navigation = new QListWidget;
+    navigation->setObjectName("navigation");
+    navigation->setFrameShape(QFrame::NoFrame);
+    navigation->setIconSize({iconWidth, iconHeight});
+    navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigation->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    navigation->setSelectionMode(QAbstractItemView::SingleSelection);
+    navigation->setEditTriggers(QAbstractItemView::NoEditTriggers);
     for (const auto& e : entries) {
         if (e.section) {
-            auto* label = new QLabel(QString::fromUtf8(e.section));
-            label->setObjectName("category");
-            nav->addWidget(label);
-            headings.append(label);
+            auto* heading = new QListWidgetItem(QString::fromUtf8(e.section), navigation);
+            heading->setFlags(Qt::NoItemFlags);
+            heading->setSizeHint({0, 36});
+            auto font = navigation->font();
+            font.setWeight(QFont::DemiBold);
+            font.setPixelSize(12);
+            heading->setFont(font);
+            headings.append(heading);
         }
-        auto* item = new QPushButton;
-        item->setProperty("nav", true);
-        item->setObjectName("nav_" + QString(e.id));
-        item->setAccessibleName(QString::fromUtf8(e.label));
-        item->setToolTip(item->accessibleName());
-        item->setIconSize({19, 19});
-        item->setCheckable(true);
-        item->setCursor(Qt::PointingHandCursor);
-        group->addButton(item);
-        buttons.insert(e.id, item);
-        nav->addWidget(item);
-        connect(item, &QPushButton::clicked, this, [this, id = e.id] { openPage(id); });
+        auto* item = new QListWidgetItem(navigation);
+        item->setData(Qt::UserRole, QString::fromLatin1(e.id));
+        item->setData(Qt::AccessibleTextRole, QString::fromUtf8(e.label));
+        item->setToolTip(QString::fromUtf8(e.label));
+        item->setSizeHint({0, 38});
+        items.insert(e.id, item);
     }
-    auto* none = new QLabel("没有匹配的示例");
-    none->setObjectName("emptySearch");
-    none->setWordWrap(true);
-    nav->addWidget(none);
-    nav->addStretch();
-    scroll->setWidget(menu);
-    rail->addWidget(scroll, 1);
-    theme = new QPushButton;
+    emptySearch = new QListWidgetItem("没有匹配的示例", navigation);
+    emptySearch->setFlags(Qt::NoItemFlags);
+    rail->addWidget(navigation, 1);
+    // 松开鼠标后再切换页面，避免窄屏下展开导航改变按下位置对应的行。
+    const auto activate = [this](QListWidgetItem* item) {
+        if (item && item->data(Qt::UserRole).isValid())
+            openPage(item->data(Qt::UserRole).toString());
+    };
+    connect(navigation, &QListWidget::itemClicked, this, activate);
+    connect(navigation, &QListWidget::itemActivated, this, activate);
+    theme = navigationButton();
     theme->setObjectName("switchTheme");
-    theme->setIconSize({19, 19});
-    rail->addWidget(theme);
-    connect(theme, &QPushButton::clicked, this, [this] { applyTheme(!dark); });
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(5, 0, 0, 0);
+    footer->addWidget(theme, 0, Qt::AlignLeft);
+    rail->addLayout(footer);
+    connect(theme, &QToolButton::clicked, this, [this] { applyTheme(!dark); });
     connect(search, &QLineEdit::textChanged, this, [this] { updateNavigation(); });
     connect(search, &QLineEdit::returnPressed, this, [this] {
         for (const auto& e : entries)
-            if (!buttons.value(e.id)->isHidden()) {
+            if (!items.value(e.id)->isHidden()) {
                 openPage(e.id);
                 return;
             }
@@ -245,17 +270,17 @@ void      MainWindow::openPage(const QString& id) {
         auto*& page = pages[id];
         if (!page) {
             page = makePage(id, seed);
-            page->title->setText(QString::fromUtf8(e.label));
-            page->setSource(e.source);
+            page->initialize(QString::fromUtf8(e.label), e.source);
             page->setDark(dark);
             stack->addWidget(page);
             connect(page->settings, &QPushButton::toggled, this, &MainWindow::updateNavigation);
         }
         search->clear();
-        buttons.value(id)->setChecked(true);
+        navigation->setCurrentItem(items.value(id));
         stack->setCurrentWidget(page);
-        setWindowTitle(page->title->text() + " · ProGraphics");
+        setWindowTitle(QString::fromUtf8(e.label) + " · ProGraphics");
         updateNavigation();
+        navigation->scrollToItem(items.value(id));
         return;
     }
 }
@@ -265,10 +290,13 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
 }
 void MainWindow::updateNavigation() {
     // 小屏优先显示场景名称，打开右侧参数时才收起文字。
-    const bool compact = width() < 1080 && currentPage() && currentPage()->settings->isChecked();
+    const bool           compact = width() < 1080 && currentPage() && currentPage()->settings->isChecked();
     sidebar->setFixedWidth(compact ? 74 : 216);
-    brand->setText(compact ? "" : "  ProGraphics");
-    theme->setText(compact ? "" : dark ? "  切换浅色" : "  切换深色");
+    const auto mode = compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
+    brand->setToolButtonStyle(mode);
+    theme->setToolButtonStyle(mode);
+    brand->setText("ProGraphics");
+    theme->setText(dark ? "切换浅色" : "切换深色");
     search->setVisible(!compact);
     const auto  query = compact ? QString() : search->text().trimmed();
     int         group = -1, matches = 0;
@@ -276,9 +304,10 @@ void MainWindow::updateNavigation() {
     for (const auto& e : entries) {
         if (e.section)
             ++group;
-        auto* button = buttons.value(e.id);
-        button->setText(compact ? "" : "  " + button->accessibleName());
-        const bool visible = button->accessibleName().contains(query, Qt::CaseInsensitive) ||
+        auto*      item  = items.value(e.id);
+        const auto label = QString::fromUtf8(e.label);
+        item->setText(compact ? QString() : label);
+        const bool visible = label.contains(query, Qt::CaseInsensitive) ||
                              QString::fromUtf8(e.keywords).contains(query, Qt::CaseInsensitive) ||
                              QString(e.id).contains(query, Qt::CaseInsensitive);
         if (visible) {
@@ -286,87 +315,35 @@ void MainWindow::updateNavigation() {
             if (!compact)
                 visibleGroups[group] = true;
         }
-        button->setVisible(visible);
+        item->setHidden(!visible);
     }
     for (int i = 0; i < headings.size(); ++i)
-        headings[i]->setVisible(visibleGroups[i]);
-    sidebar->findChild<QLabel*>("emptySearch")->setVisible(!matches);
+        headings[i]->setHidden(!visibleGroups[i]);
+    emptySearch->setHidden(matches != 0);
 }
 
 void MainWindow::applyTheme(bool night) {
-    dark            = night;
-    const QColor bg = night ? "#101824" : "#f3f6fb", sheet = night ? "#182334" : "#ffffff",
-                 ink = night ? "#e6ebf5" : "#172844", muted = night ? "#a2b3c8" : "#536982",
-                 line = night ? "#334359" : "#dce4ee", accent = night ? "#8db9ff" : "#205ad3",
-                 selected = night ? "#203e63" : "#e8f0ff", hover = night ? "#26374d" : "#f2f6fa";
-    QPalette pal;
-    for (auto role : {QPalette::Window, QPalette::Button, QPalette::Base, QPalette::ToolTipBase})
-        pal.setColor(role, sheet);
-    for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text, QPalette::ToolTipText}) {
-        pal.setColor(role, ink);
-        pal.setColor(QPalette::Disabled, role, night ? QColor("#788aa3") : QColor("#93a1b5"));
+    dark = night;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(night ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+#else
+    // 旧版 Qt 没有颜色方案切换接口。保留控件的默认样式，只切换调色板。
+    QPalette pal = qApp->style()->standardPalette();
+    if (night) {
+        for (auto role : {QPalette::Window, QPalette::Button, QPalette::ToolTipBase})
+            pal.setColor(role, QColor("#202832"));
+        pal.setColor(QPalette::Base, QColor("#151c25"));
+        pal.setColor(QPalette::AlternateBase, QColor("#263344"));
+        for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text, QPalette::ToolTipText}) {
+            pal.setColor(role, QColor("#e6ebf5"));
+            pal.setColor(QPalette::Disabled, role, QColor("#93a1b5"));
+        }
     }
-    pal.setColor(QPalette::AlternateBase, bg);
-    pal.setColor(QPalette::PlaceholderText, muted);
-    pal.setColor(QPalette::Highlight, QColor("#2862de"));
-    pal.setColor(QPalette::HighlightedText, Qt::white);
     qApp->setPalette(pal);
-    const auto css = QString::fromLatin1(R"(
-        QWidget#workspace {background:%1}
-        QWidget#sidebar {background:%2; border-right:1px solid %3}
-        QWidget#navItems, QScrollArea#navigation, QWidget#properties {background:%2}
-        QFrame#chartCard, QFrame#codePanel, QScrollArea#inspector {background:%2; border:1px solid %3; border-radius:10px}
-        QLabel#pageTitle {font-size:22px;font-weight:600;color:%4}
-        QLabel#section {font-size:14px;font-weight:600;padding-top:4px;padding-bottom:5px;border-bottom:1px solid %3}
-        QLabel#category {color:%5;font-size:12px;font-weight:600;padding:14px 0 4px 12px}
-        QLabel#tip,QLabel#emptySearch {color:%5;font-size:12px;padding:2px}
-        QLabel#metricName {color:%5;font-size:12px}
-        QLabel#metricValue {font-weight:600;font-size:17px;color:%4}
-        QFrame#metrics {background:%1;border-radius:7px}
-        QLabel#stressPlan {background:%1;color:%4;border-radius:8px;padding:12px;font-size:16px}
-        QPushButton,QComboBox,QAbstractSpinBox,QLineEdit {border:1px solid %3;border-radius:6px;
-            padding:4px 10px; min-height:22px; background:%2}
-        QComboBox,QAbstractSpinBox {padding-right:18px}
-        QLineEdit#filter {background:%1; min-height:24px}
-        QPushButton:hover,QComboBox:hover {background:%8;border-color:%5}
-        QPushButton:checked {background:%7;color:%6;border-color:%7}
-        QPushButton[primary="true"] {background:#2862de;color:white;border-color:#2862de}
-        QPushButton[primary="true"]:hover {background:#184aba}
-        QPushButton:disabled {color:#8292ab;background:%1;border-color:%3}
-        QPushButton[nav="true"],QPushButton#switchTheme,QPushButton#brand {
-            text-align:left;padding:7px 12px;border:1px solid transparent;background:transparent;color:%4}
-        QPushButton#brand {font-size:18px;font-weight:600;padding:5px 8px}
-        QPushButton[nav="true"]:hover,QPushButton#switchTheme:hover {background:%8}
-        QPushButton[nav="true"]:checked {background:%7;color:%6;font-weight:600}
-        QPushButton:focus,QPushButton[nav="true"]:focus,QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus {border-color:%6}
-        QCheckBox {spacing:6px;min-height:23px}
-        QGroupBox {border:1px solid %3;border-radius:6px;margin-top:10px;padding-top:8px}
-        QGroupBox::title {subcontrol-origin:margin;left:7px;padding:0 4px}
-        QTabWidget::pane {border:0;border-top:1px solid %3}
-        QTabBar::tab {background:%2;color:%5;padding:7px 12px;border-bottom:2px solid transparent}
-        QTabBar::tab:selected {color:%6;border-bottom-color:%6}
-        QTableWidget {border:1px solid %3;gridline-color:%3}
-        QHeaderView::section {background:%1;color:%5;padding:5px;border:0;border-right:1px solid %3}
-        QPlainTextEdit {background:%1;border:0px;padding:5px}
-        QScrollBar:vertical {width:8px;background:transparent}
-        QScrollBar::handle:vertical {background:%3;border-radius:4px;min-height:20px}
-        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0}
-    )")
-                         .arg(bg.name(),
-                              sheet.name(),
-                              line.name(),
-                              ink.name(),
-                              muted.name(),
-                              accent.name(),
-                              selected.name(),
-                              hover.name());
-    setStyleSheet(css);
-    for (const auto& e : entries) {
-        auto* b    = buttons.value(e.id);
-        auto  icon = symbol(e.icon, muted);
-        icon.addPixmap(symbol(e.icon, accent).pixmap(38), QIcon::Normal, QIcon::On);
-        b->setIcon(icon);
-    }
+#endif
+    const QColor muted = night ? QColor("#b1bfce") : QColor("#526984");
+    for (const auto& e : entries)
+        items.value(e.id)->setIcon(symbol(e.icon, muted));
     theme->setIcon(symbol(night ? Symbol::Day : Symbol::Night, muted));
     theme->setToolTip(night ? "切换浅色主题" : "切换深色主题");
     theme->setAccessibleName(theme->toolTip());

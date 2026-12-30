@@ -190,7 +190,13 @@ namespace {
 class LineMetrics final : public QFrame {
   public:
     LineMetrics(DemoLineChart* chart, DemoPage* page) : QFrame(page) {
-        setObjectName("metrics");
+        setBackgroundRole(QPalette::AlternateBase);
+        setAutoFillBackground(true);
+        auto labelFont = font();
+        labelFont.setPixelSize(12);
+        auto numberFont = font();
+        numberFont.setPixelSize(16);
+        numberFont.setWeight(QFont::DemiBold);
         grid = new QGridLayout(this);
         grid->setContentsMargins(0, 9, 0, 9);
         grid->setSpacing(5);
@@ -201,10 +207,10 @@ class LineMetrics final : public QFrame {
             column->setContentsMargins(0, 0, 0, 0);
             column->setSpacing(2);
             auto* label = new QLabel(names[i]);
-            label->setObjectName("metricName");
+            label->setFont(labelFont);
             label->setAlignment(Qt::AlignCenter);
             values[i] = new QLabel("—");
-            values[i]->setObjectName("metricValue");
+            values[i]->setFont(numberFont);
             values[i]->setAlignment(Qt::AlignCenter);
             values[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             column->addWidget(label);

@@ -1,9 +1,11 @@
 ﻿#include "demo_page.h"
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QFile>
 #include <QFontDatabase>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QTimer>
 #include "chart_export_dialog.h"
@@ -14,9 +16,13 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(22, 17, 22, 12);
     outer->setSpacing(12);
-    auto* header = new QHBoxLayout;
-    title        = new QLabel;
-    title->setObjectName("pageTitle");
+    auto* header   = new QHBoxLayout;
+    title          = new QLabel;
+    auto titleFont = title->font();
+    titleFont.setPixelSize(21);
+    titleFont.setWeight(QFont::DemiBold);
+    title->setFont(titleFont);
+    header->setSpacing(8);
     header->addWidget(title);
     header->addStretch();
     auto* source = new QPushButton(QStringLiteral("查看源码"));
@@ -29,8 +35,10 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
     auto* actions  = new QWidget;
     auto* controls = new QHBoxLayout(actions);
     controls->setContentsMargins(0, 0, 0, 0);
+    controls->setSpacing(8);
     controls->addWidget(settings);
     exports = new QHBoxLayout;
+    exports->setSpacing(8);
     controls->addLayout(exports);
     header->addWidget(actions);
     outer->addLayout(header);
@@ -41,6 +49,8 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
     body->setSpacing(14);
     auto* card = new QFrame;
     card->setObjectName("chartCard");
+    card->setBackgroundRole(QPalette::Base);
+    card->setAutoFillBackground(true);
     auto* layout = new QVBoxLayout(card);
     layout->setContentsMargins(14, 12, 14, 12);
     layout->setSpacing(10);
@@ -58,9 +68,9 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
     inspector->setFixedWidth(282);
     inspector->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* side = new QWidget;
-    side->setObjectName("properties");
+    side->setBackgroundRole(QPalette::Base);
     options = new QVBoxLayout(side);
-    options->setContentsMargins(15, 13, 15, 16);
+    options->setContentsMargins(14, 15, 14, 16);
     options->setSpacing(11);
     options->setAlignment(Qt::AlignTop);
     inspector->setWidget(side);
@@ -70,11 +80,13 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
     connect(settings, &QPushButton::toggled, inspector, &QWidget::setVisible);
 
     auto* code = new QFrame;
-    code->setObjectName("codePanel");
+    code->setBackgroundRole(QPalette::Base);
+    code->setAutoFillBackground(true);
     auto* sourceLayout = new QVBoxLayout(code);
     auto* bar          = new QHBoxLayout;
     auto* path         = new QComboBox;
     path->setObjectName("sourcePath");
+    path->setMinimumContentsLength(32);
     auto* copy = new QPushButton(QStringLiteral("复制源码"));
     bar->addWidget(path);
     bar->addStretch();
@@ -111,13 +123,26 @@ DemoPage::DemoPage(QWidget* parent) : QWidget(parent) {
         copy->setText(QStringLiteral("已复制"));
         QTimer::singleShot(1200, copy, [copy] { copy->setText(QStringLiteral("复制源码")); });
     });
-    tip = new QLabel;
-    tip->setObjectName("tip");
+    tip          = new QLabel;
+    auto tipFont = tip->font();
+    tipFont.setPixelSize(12);
+    tip->setFont(tipFont);
     tip->setWordWrap(true);
     tip->setTextFormat(Qt::PlainText);
     outer->addWidget(tip);
 }
-void DemoPage::setSource(const QString& file) {
+void DemoPage::initialize(const QString& name, const QString& file) {
+    title->setText(name);
+    // 页面建好后统一控件高度，不覆盖平台绘制的边框、箭头或交互状态。
+    const int height = qMax(30, fontMetrics().height() + 10);
+    for (auto* control : findChildren<QWidget*>()) {
+        if (qobject_cast<QPushButton*>(control) || qobject_cast<QComboBox*>(control) ||
+            qobject_cast<QAbstractSpinBox*>(control))
+            control->setMinimumHeight(qMax(height, control->minimumHeight()));
+        else if (auto* edit = qobject_cast<QLineEdit*>(control); edit && edit->hasFrame())
+            edit->setMinimumHeight(height);
+    }
+
     auto* path = findChild<QComboBox*>("sourcePath");
     path->addItem("examples/" + file);
     if (file == "panel_page.cpp")
@@ -131,7 +156,12 @@ void DemoPage::setSource(const QString& file) {
 }
 void DemoPage::section(const QString& name) {
     auto* heading = new QLabel(name);
-    heading->setObjectName("section");
+    auto  font    = heading->font();
+    font.setWeight(QFont::DemiBold);
+    font.setPixelSize(14);
+    heading->setFont(font);
+    if (options->count())
+        heading->setContentsMargins(0, 8, 0, 0);
     options->addWidget(heading);
 }
 void DemoPage::field(const QString& name, QWidget* input) {
@@ -145,7 +175,6 @@ void DemoPage::field(const QString& name, QWidget* input) {
 }
 QPushButton* DemoPage::report(ProGraphics::BaseGLWidget* chart, const QString& name) {
     auto* button = chartExportButton(chart, name);
-    button->setProperty("primary", true);
     exports->addWidget(button);
     return button;
 }

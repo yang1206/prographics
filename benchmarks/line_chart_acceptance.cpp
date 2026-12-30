@@ -3,6 +3,7 @@
 #include "demo_page.h"
 #include "mainwindow.h"
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QApplication>
 #include <QCheckBox>
@@ -58,7 +59,7 @@ protected:
             if(error==GL_NO_ERROR) error=next;
     }
 };
-void mouse(Chart* c,QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods={}) {
+void mouse(QWidget* c,QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods={}) {
     QMouseEvent event(type,p,c->mapToGlobal(p),button,buttons,mods); QApplication::sendEvent(c,&event);
 }
 void wheel(Chart* c,QPointF p,int delta,Qt::KeyboardModifiers mods={}) {
@@ -461,12 +462,28 @@ private:
             });
         });
     }
+    QListWidgetItem* entry(const QString& id) const {
+        auto* list = window->findChild<QListWidget*>("navigation");
+        for (int i = 0; i < list->count(); ++i) {
+            auto* item = list->item(i);
+            if (item->data(Qt::UserRole).toString() == id) return item;
+        }
+        return nullptr;
+    }
     DemoPage* navigate(const QString& id) {
-        auto* button = window->findChild<QPushButton*>("nav_" + id);
-        if (button) button->click();
+        auto* item = entry(id);
+        if (item) {
+            auto* list = item->listWidget();
+            list->scrollToItem(item);
+            const auto pos = list->visualItemRect(item).center();
+            mouse(list->viewport(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+            mouse(list->viewport(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, {});
+        }
         QApplication::processEvents();
         auto* page = window->currentPage();
-        check(button && button->isChecked() && page && page->isVisible(), "open gallery page " + id);
+        check(item && item->isSelected() && page && page->isVisible() &&
+              window->windowTitle().startsWith(item->data(Qt::AccessibleTextRole).toString()),
+              "open gallery page " + id);
         return page;
     }
     void streamChecks() {
@@ -545,8 +562,8 @@ private:
     void galleryChecks() {
         auto* filter = window->findChild<QLineEdit*>("filter");
         filter->setText("PRPS");
-        check(window->findChild<QPushButton*>("nav_line")->isHidden() &&
-              !window->findChild<QPushButton*>("nav_live")->isHidden(), "filter examples by keyword");
+        check(entry("line")->isHidden() &&
+              !entry("live")->isHidden(), "filter examples by keyword");
         filter->clear();
         auto* rolling = navigate("stream");
         rolling->findChild<QCheckBox*>("lineRunning")->setChecked(true);
@@ -558,7 +575,7 @@ private:
         auto* code = panels->findChild<QPlainTextEdit*>("sourceText");
         check(code && code->isVisible() && code->toPlainText().contains("createPanelDemo"), "view bundled example source");
         source->click();
-        auto* theme = window->findChild<QPushButton*>("switchTheme");
+        auto* theme = window->findChild<QAbstractButton*>("switchTheme");
         theme->click();
         check(chart->theme() && chart->theme()->cursorA == ProGraphics::ChartTheme::dark().cursorA,
               "theme switch also updates existing hidden pages");

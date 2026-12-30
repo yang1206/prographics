@@ -106,7 +106,9 @@ void PhaseDemo::setupUI() {
     batches->setSpacing(5);
     for (int count : {10, 50, 100}) {
         auto* batch = new QPushButton(QString::number(count) + " 帧");
-        batches->addWidget(batch);
+        batch->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        batch->setMinimumWidth(batch->fontMetrics().horizontalAdvance(batch->text()) + 18);
+        batches->addWidget(batch, 1);
         connect(batch, &QPushButton::clicked, this, [=, this] { onGenerateBatch(count); });
     }
     options->addLayout(batches);
