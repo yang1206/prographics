@@ -97,22 +97,49 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
         return {};
     }
     auto snapshot = std::shared_ptr<PRPDHistogramSnapshot>(new PRPDHistogramSnapshot);
-    snapshot->m_colors.m_maximum = colors.maximum.value_or(*std::max_element(data.counts.begin(), data.counts.end()));
+    // 在计算色域的同一次遍历中统计实际点数，稀疏图也只为非零格分配实例。
+    std::size_t remaining = 0;
+    std::uint64_t maximum = 0;
+    if (colors.maximum) {
+        remaining = std::count_if(data.counts.begin(), data.counts.end(), [](auto n) { return n != 0; });
+    } else {
+        for (const auto count : data.counts) {
+            remaining += count != 0;
+            maximum = std::max(maximum, count);
+        }
+    }
+    snapshot->m_colors.m_maximum = colors.maximum.value_or(maximum);
     snapshot->m_colors.m_options = std::move(colors);
     snapshot->m_data = std::move(data);
+    if (remaining == 0) return snapshot;
     const auto& d = snapshot->m_data;
     constexpr std::size_t batchSize = 65536;
+    // 低频次常重复。最多预计算 1024 种原始 RGBA，小图按点数缩减，长尾仍按原色标精确计算。
+    const auto upper = snapshot->m_colors.maximum();
+    const auto paletteSize = remaining < 512 ? 0 : std::min<std::uint64_t>(upper, std::min<std::size_t>(remaining / 8, 1024));
+    std::vector<QVector4D> palette;
+    palette.reserve(static_cast<std::size_t>(paletteSize));
+    for (std::uint64_t i = 1; i <= paletteSize; ++i) {
+        palette.push_back(rgba(snapshot->m_colors.color(i)));
+    }
     for (std::size_t p = 0; p < d.phaseBins; ++p) {
         const double phase = d.phaseEdges[p] + (d.phaseEdges[p + 1] - d.phaseEdges[p]) * 0.5;
         for (std::size_t a = 0; a < d.amplitudeBins; ++a) {
             const auto count = d.counts[p * d.amplitudeBins + a];
             if (count == 0) continue;
-            if (snapshot->m_batches.empty() || snapshot->m_batches.back().size() == batchSize) snapshot->m_batches.emplace_back();
+            if (snapshot->m_batches.empty() || snapshot->m_batches.back().size() == batchSize) {
+                const auto size = std::min(batchSize, remaining);
+                snapshot->m_batches.emplace_back();
+                snapshot->m_batches.back().reserve(size);
+                remaining -= size;
+            }
             const double amplitude = d.amplitudeEdges[a] + (d.amplitudeEdges[a + 1] - d.amplitudeEdges[a]) * 0.5;
             Transform2D transform;
             transform.position = QVector2D(PRPDConstants::GL_AXIS_LENGTH * position(phase, d.phaseEdges.front(), d.phaseEdges.back()),
                 PRPDConstants::GL_AXIS_LENGTH * position(amplitude, d.amplitudeEdges.front(), d.amplitudeEdges.back()));
-            transform.color = rgba(snapshot->m_colors.color(count));
+            const auto saturated = std::min(count, upper);
+            transform.color = saturated <= paletteSize ? palette[static_cast<std::size_t>(saturated - 1)]
+                                                       : rgba(snapshot->m_colors.color(count));
             snapshot->m_batches.back().push_back(transform);
         }
     }

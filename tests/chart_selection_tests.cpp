@@ -246,6 +246,49 @@ void polygonSelectionAndDegeneracy() {
     CHECK(std::get<QPolygonF>(*chart.selection()).size() == 4);
 }
 
+void checkHistogramPreparation(bool render) {
+    using ProGraphics::PRPDHistogramSnapshot;
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = 257;
+    data.amplitudeBins = 256;
+    for (std::size_t i = 0; i <= data.phaseBins; ++i) data.phaseEdges.push_back(double(i));
+    for (std::size_t i = 0; i <= data.amplitudeBins; ++i) data.amplitudeEdges.push_back(double(i) - 256);
+    data.counts.resize(data.phaseBins * data.amplitudeBins);
+    auto snapshot = PRPDHistogramSnapshot::prepare(data);
+    CHECK(snapshot && snapshot->empty() && snapshot->colorScale().maximum() == 0);
+    data.counts.back() = UINT64_MAX;
+    snapshot = PRPDHistogramSnapshot::prepare(data);
+    CHECK(snapshot && !snapshot->empty() && snapshot->colorScale().maximum() == UINT64_MAX);
+
+    // 65,537 nonzero bins cross a batch boundary, including one saturated outlier.
+    for (std::size_t i = 0; i < 65536; ++i) data.counts[i] = i % 4 + 1;
+    ProGraphics::CountColorOptions colors;
+    colors.maximum = 4;
+    colors.colorTable = {QColor(0, 0, 255, 30), QColor(250, 10, 10, 200), QColor(0, 255, 0)};
+    snapshot = PRPDHistogramSnapshot::prepare(data, colors);
+    CHECK(snapshot && snapshot->colorScale().maximum() == 4);
+    CHECK(snapshot->cell(256, 255)->count == UINT64_MAX);
+    if (!render) return;
+
+    PRPDChart chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(800, 600);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid() && chart.setStaticHistogram(snapshot));
+    const auto image = chart.grabFramebuffer();
+    CHECK(!image.isNull());
+    // Scaling both counts and the linear maximum preserves every color while bypassing the palette.
+    for (std::size_t i = 0; i < 65536; ++i) data.counts[i] *= 2048;
+    colors.maximum = 4 * 2048;
+    CHECK(chart.setStaticHistogram(PRPDHistogramSnapshot::prepare(data, colors)));
+    CHECK(chart.grabFramebuffer() == image);
+    colors.normalization = ProGraphics::CountNormalization::Log1p;
+    CHECK(chart.setStaticHistogram(PRPDHistogramSnapshot::prepare(data, colors)));
+    CHECK(chart.grabFramebuffer() != image);
+}
+
 void staticPrpdUsesSnapshotDataCoordinates() {
     PRPDChart chart;
     configurePlot(chart);
@@ -342,5 +385,6 @@ int main(int argc, char* argv[]) {
     if (app.arguments().contains("--gl")) staticPrpdReusesUploadedInstances();
     rectangleSelectionAndEvents();
     polygonSelectionAndDegeneracy();
+    checkHistogramPreparation(app.arguments().contains("--gl"));
     staticPrpdUsesSnapshotDataCoordinates();
 }
