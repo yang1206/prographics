@@ -53,6 +53,41 @@ void mouse(Coordinate2D& chart, QEvent::Type type, const QPointF& position,
     QApplication::sendEvent(&chart, &event);
 }
 
+void checkReferenceLinePicking() {
+    PRPDChart chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    configurePlot(chart);
+    chart.setFixedRange(-70, 0);
+    chart.setAmplitudeReferenceLinesDraggable(true);
+    chart.setAmplitudeReferenceLinePickTolerancePx(4);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    std::vector<ProGraphics::AmplitudeLine> lines(5);
+    lines[0].visible = false;
+    lines[1].amplitudeDbm = -100;
+    lines[2].amplitudeDbm = -36;
+    lines[0].amplitudeDbm = lines[3].amplitudeDbm = lines[4].amplitudeDbm = -35;
+    chart.setAmplitudeLines(lines);
+    int picked = -1;
+    QObject::connect(&chart, &PRPDChart::amplitudeReferenceLineDragStarted,
+                     [&](int index, float) { picked = index; });
+    const auto click = [&](QPointF at) {
+        picked = -1;
+        mouse(chart, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        mouse(chart, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+        return picked;
+    };
+    CHECK(click(chart.plotRect().center()) == 3);
+    CHECK(click(chart.plotRect().center() - QPointF(0, 6)) == -1);
+    chart.resize(900, 440);
+    QApplication::processEvents();
+    lines[3].visible = false;
+    chart.setAmplitudeLines(lines);
+    CHECK(click(chart.plotRect().center()) == 4);
+}
+
 void press(Coordinate2D& chart, const QPointF& at, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     mouse(chart, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton, modifiers);
 }
@@ -227,6 +262,7 @@ void staticPrpdUsesSnapshotDataCoordinates() {
     CHECK(exactEdge && std::abs(exactEdge->x() - 11.250000123) < 1e-12);
     const auto cell = chart.histogramCellAt({350, 350});
     CHECK(cell && cell->phaseBin == 1 && cell->amplitudeBin == 1 && cell->count == 4);
+    if (QApplication::arguments().contains("--gl")) checkReferenceLinePicking();
 
     chart.setSelectionMode(Mode::Rectangle);
     press(chart, {225, 475});
