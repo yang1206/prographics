@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <utility>
 #include "core/renderer/coordinate_text_layer_p.h"
+#include "tick_reuse_p.h"
 
 namespace ProGraphics {
   namespace {
@@ -724,7 +725,6 @@ void main() {
   void Coordinate3D::updateTickSystem() {
     if (!m_tickSystem)
       return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisTicks::Config tickConfig;
     tickConfig.size = m_config.size;
@@ -753,6 +753,8 @@ void main() {
     }
 
     layoutAxisTicks(tickConfig);
+    if (canReuseGeneratedTicks(m_tickSystem->config(), tickConfig)) return;
+    if (m_textLayer) m_textLayer->invalidate();
     m_tickSystem->setConfig(tickConfig);
   }
 

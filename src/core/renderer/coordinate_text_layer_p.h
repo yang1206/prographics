@@ -16,6 +16,8 @@ namespace ProGraphics {
 class CoordinateTextLayer final : protected QOpenGLFunctions {
 public:
     explicit CoordinateTextLayer(QOpenGLWidget& widget) {
+        QObject::connect(qGuiApp,&QGuiApplication::fontDatabaseChanged,
+                         &m_connectionOwner,[this] { invalidate(); });
         m_cleanup=QObject::connect(widget.context(),&QOpenGLContext::aboutToBeDestroyed,
             &m_connectionOwner,[this,&widget] {
                 widget.makeCurrent(); releaseGL(); widget.doneCurrent();

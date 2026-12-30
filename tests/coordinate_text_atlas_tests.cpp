@@ -1,5 +1,6 @@
 #include "core/renderer/coordinate_text_atlas_p.h"
 #include "prographics/core/renderer/text_renderer.h"
+#include "charts/coordinate/tick_reuse_p.h"
 #include <QApplication>
 #include <QImage>
 #include <QPainter>
@@ -95,4 +96,19 @@ int main(int argc,char** argv) {
         CHECK(atlas.rebuild({},physical,dpr,dpi,dpi,8192)); CHECK(atlas.quads().isEmpty());
         std::cout<<"DPR "<<dpr<<" DPI "<<dpi<<": glyph pixels preserved; compact raster storage reused\n";
     }
+
+    const AxisTicks::Config ticks;
+    CHECK(canReuseGeneratedTicks(ticks,ticks));
+    auto changed=ticks;
+    changed.x.range.step=0.1f;
+    CHECK(!canReuseGeneratedTicks(ticks,changed));
+    changed=ticks; changed.y.style.color=Qt::red;
+    CHECK(!canReuseGeneratedTicks(ticks,changed));
+    changed=ticks; changed.z.offset.setX(0.00001f);
+    CHECK(!canReuseGeneratedTicks(ticks,changed));
+    changed=ticks; changed.y.formatter=[](float v){return QString::number(v);};
+    CHECK(!canReuseGeneratedTicks(changed,changed));
+    CHECK(!canReuseGeneratedTicks(changed,ticks));
+    changed=ticks; changed.x.customTicks.emplace();
+    CHECK(!canReuseGeneratedTicks(changed,changed));
 }
