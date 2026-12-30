@@ -1,6 +1,8 @@
 #include "prographics/utils/dynamic_range.h"
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
+#include <random>
 
 using ProGraphics::DynamicRange;
 using ProGraphics::LinearScale;
@@ -122,6 +124,53 @@ static void hysteresis() {
     CHECK((range.getDisplayRange() == Range{-75, -30}));
 }
 
+static void finiteBounds() {
+    const auto check = [](const std::vector<float>& data) {
+        const float inf = std::numeric_limits<float>::infinity();
+        Range expected{inf, -inf}, actual{};
+        for (float v : data) {
+            if (!std::isfinite(v)) continue;
+            if (v < expected.first) expected.first = v;
+            if (v > expected.second) expected.second = v;
+        }
+        CHECK(RangeWindow::finiteBounds(data, actual) == (expected.first <= expected.second));
+        CHECK(actual == expected);
+        CHECK(std::signbit(actual.first) == std::signbit(expected.first));
+        CHECK(std::signbit(actual.second) == std::signbit(expected.second));
+    };
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    check({inf, -inf, nan, -nan, nan});
+    check({nan, tiny, -tiny, inf, -inf, tiny, -tiny, nan});
+    for (float zero : {0.0f, -0.0f}) {
+        check({nan, zero, -zero, zero, -zero, 1});
+        check({-1, inf, nan, zero, -zero, -inf});
+        check({nan, nan, nan, zero, -zero, -zero, -zero, -zero, zero});
+        check({1, 1, 1, zero, -zero, 1, 1, 1});
+        check({-1, -1, -1, zero, -zero, -1, -1, -1});
+        check({1, zero, 1, 1, 1, -zero, 1, 1});
+        check({1, 1, 1, 1, 1, 1, 1, 1, zero, -zero});
+    }
+    std::mt19937 random(0x5eed);
+    for (std::size_t n = 0; n < 260; ++n) {
+        std::vector<float> values(n, nan);
+        check(values);
+        for (float& v : values) {
+            const std::uint32_t bits = random();
+            static_assert(sizeof(v) == sizeof(bits));
+            std::memcpy(&v, &bits, sizeof(v));
+        }
+        check(values);
+        if (n) {
+            values.back() = std::numeric_limits<float>::max();
+            check(values);
+            values.back() = std::numeric_limits<float>::lowest();
+            check(values);
+        }
+    }
+}
+
 static void retainedWindow() {
     RangeWindow window(3);
     Range bounds;
@@ -154,6 +203,7 @@ int main() {
     numericRanges();
     adaptiveAndCommit();
     hysteresis();
+    finiteBounds();
     retainedWindow();
     std::cout << "Range regression checks passed\n";
 }
