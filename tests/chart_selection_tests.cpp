@@ -132,6 +132,32 @@ void press(Coordinate2D& chart, const QPointF& at, Qt::KeyboardModifiers modifie
     mouse(chart, QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton, modifiers);
 }
 
+void checkColorTableInterpolation() {
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = data.amplitudeBins = 1;
+    data.phaseEdges = {0, 360};
+    data.amplitudeEdges = {-70, 0};
+    data.counts = {1};
+    ProGraphics::CountColorOptions colors;
+    colors.colorTable = {QColor::fromHsvF(.6f, .7f, .45f, .3f), QColor::fromHslF(.2f, .8f, .3f, .85f),
+        QColor::fromCmykF(.5f, .3f, .1f, .1f, .7f), QColor::fromRgbF(1.2f, -.1f, .25f, .4f),
+        QColor(Qt::transparent)};
+    const auto snapshot = ProGraphics::PRPDHistogramSnapshot::prepare(data, colors);
+    CHECK(snapshot);
+    for (int i = 0; i < 4; ++i) {
+        const auto& a = colors.colorTable[i];
+        const auto& b = colors.colorTable[i + 1];
+        for (int j = 0; j <= 256; ++j) {
+            const double f = j / 256.0;
+            const auto expected = QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * f,
+                a.greenF() + (b.greenF() - a.greenF()) * f,
+                a.blueF() + (b.blueF() - a.blueF()) * f,
+                a.alphaF() + (b.alphaF() - a.alphaF()) * f);
+            CHECK(snapshot->colorScale().colorAt((i + f) / 4) == expected);
+        }
+    }
+}
+
 void move(Coordinate2D& chart, const QPointF& at) {
     mouse(chart, QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
 }
@@ -476,6 +502,7 @@ void staticPrpdUsesSnapshotDataCoordinates() {
     near(bottomLeft->y(), -82.125);
     near(topRight->x(), 352.75);
     near(topRight->y(), -12.75);
+    checkColorTableInterpolation();
     const auto exactEdge = chart.mapToChart(chart.plotRect().bottomLeft());
     CHECK(exactEdge && std::abs(exactEdge->x() - 11.250000123) < 1e-12);
     const auto cell = chart.histogramCellAt({350, 350});
