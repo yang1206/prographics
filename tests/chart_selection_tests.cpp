@@ -205,6 +205,46 @@ void polygonSelectionAndDegeneracy() {
     CHECK(std::get<QPolygonF>(*chart.selection()).size() == 4);
 }
 
+void staticPrpdLegendUpdates() {
+    struct Legend : ProGraphics::CountColorLegend {
+        int paints = 0;
+        void paintEvent(QPaintEvent*) override { ++paints; }
+    } legend;
+    legend.setAttribute(Qt::WA_DontShowOnScreen);
+    legend.show();
+    QApplication::processEvents();
+    ProGraphics::PRPDHistogramData data{1,1,{0,360},{-60,0},{10}};
+    ProGraphics::CountColorOptions options;
+    const auto apply = [&](bool repaint) {
+        const auto snapshot = ProGraphics::PRPDHistogramSnapshot::prepare(data,options);
+        CHECK(snapshot);
+        legend.paints = 0;
+        legend.setColorScale(snapshot->colorScale());
+        QApplication::sendPostedEvents(&legend,QEvent::UpdateRequest);
+        CHECK((legend.paints > 0) == repaint);
+        CHECK(legend.colorScale().label().isNull() == options.label.isNull());
+        CHECK(legend.colorScale().label() == options.label);
+        CHECK(legend.colorScale().maximum() == options.maximum.value_or(data.counts[0]));
+    };
+    options.maximum = 100;
+    apply(true);
+    data.counts[0] = 100;
+    apply(false);
+    options.maximum.reset();
+    apply(false);
+    options.normalization = ProGraphics::CountNormalization::Log1p;
+    apply(true);
+    options.label = QString();
+    apply(true);
+    options.label = QStringLiteral("");
+    apply(true);
+    options.colorTable = {Qt::red,Qt::blue};
+    apply(true);
+    apply(true);
+    options.colorTable.clear();
+    apply(true);
+}
+
 void staticPrpdUsesSnapshotDataCoordinates() {
     PRPDChart chart;
     configurePlot(chart);
@@ -261,4 +301,5 @@ int main(int argc, char* argv[]) {
     rectangleSelectionAndEvents();
     polygonSelectionAndDegeneracy();
     staticPrpdUsesSnapshotDataCoordinates();
+    staticPrpdLegendUpdates();
 }

@@ -49,6 +49,7 @@ public:
     std::vector<CountColorTick> ticks() const;
 private:
     friend class PRPDHistogramSnapshot;
+    friend class CountColorLegend;
     std::uint64_t m_maximum = 0;
     CountColorOptions m_options;
 };
