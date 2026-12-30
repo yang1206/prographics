@@ -20,6 +20,7 @@ QVector<ProGraphics::LineChart::Series> seriesLayout(bool irregular) {
     for(int c=0;c<8;++c) {
         ProGraphics::LineChart::Series s;
         s.id=QStringLiteral("CH%1").arg(c+1); s.name=s.id; s.color=colors[c]; s.xStep=0.01;
+        s.xTimeUnit=ProGraphics::LineChart::TimeUnit::Microseconds;
         s.y.resize(2048); if(irregular) s.x.resize(2048);
         series.append(std::move(s));
     }
@@ -211,6 +212,16 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     auto* reload=new QPushButton(QStringLiteral("载入数据"));
     auto* clear=new QPushButton(QStringLiteral("清空"));
     toolbar->addWidget(source); toolbar->addWidget(axes); toolbar->addWidget(presentation); toolbar->addStretch();
+    auto* linked=new QPushButton(QStringLiteral("联动测量"));
+    linked->setObjectName("lineLinkDemo");
+    QObject::connect(linked,&QPushButton::clicked,window,[window] {
+        auto* demo=window->findChild<QWidget*>("lineLinkWindow");
+        if (!demo) demo=createLineLinkDemo(window);
+        demo->showNormal();
+        demo->raise();
+        demo->activateWindow();
+    });
+    toolbar->addWidget(linked);
     toolbar->addWidget(fit); toolbar->addWidget(reload); toolbar->addWidget(clear); layout->addLayout(toolbar);
     auto* feedToolbar=new QHBoxLayout;
     feedToolbar->addWidget(running); feedToolbar->addWidget(new QLabel(QStringLiteral("生成速度上限:")));
@@ -250,7 +261,7 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     });
     QObject::connect(hover,&QCheckBox::toggled,chart,&ProGraphics::LineChart::setHoverEnabled);
     QObject::connect(cursors,&QCheckBox::toggled,chart,&ProGraphics::LineChart::setCursorsEnabled);
-    QObject::connect(fit,&QPushButton::clicked,chart,[chart] { chart->fitToData(); });
+    QObject::connect(fit,&QPushButton::clicked,chart,&ProGraphics::LineChart::resetView);
     QObject::connect(clear,&QPushButton::clicked,chart,[chart,running] { running->setChecked(false); chart->clear(); });
     QObject::connect(reload,&QPushButton::clicked,window,load);
     const auto setSampling=[chart,source,sampling] {
@@ -259,6 +270,7 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     };
     QObject::connect(sampling,&QCheckBox::toggled,chart,setSampling);
     QObject::connect(source,&QComboBox::currentIndexChanged,window,[chart,load,follow,sampling,setSampling](int index) {
+        chart->clearViewHistory();
         follow->setVisible(index>=2);
         sampling->setVisible(index==3);
         setSampling();

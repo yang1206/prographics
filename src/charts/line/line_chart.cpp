@@ -1,7 +1,8 @@
 #include "prographics/charts/line/line_chart.h"
-#include "linear_ticks_p.h"
+#include "line_axis_p.h"
 #include "line_visible_p.h"
 #include "line_stream_p.h"
+#include "line_interaction_p.h"
 #include "pixel_extrema_p.h"
 #include "charts/series_legend_p.h"
 #include "core/renderer/line_width_p.h"
@@ -20,103 +21,160 @@
 #include <QVector2D>
 #include <QWheelEvent>
 #include <algorithm>
+#include <array>
+#include <span>
 #include <cmath>
 #include <cstring>
 #include <limits>
 
 namespace ProGraphics {
 namespace {
-QString number(double value) { return QString::number(value, 'g', QLocale::FloatingPointShortest); }
-LineChart::Range expanded(double lo,double hi,bool padding) {
-    const double pad=hi>lo ? (padding ? (hi-lo)*0.05 : 0) : std::max(1.0,std::abs(lo)*0.05);
-    const double min=std::isfinite(lo-pad)?lo-pad:lo;
-    const double max=std::isfinite(hi+pad)?hi+pad:hi;
-    if (!std::isfinite(max-min)) return {lo,hi};
-    return {min,max};
+LineChart::Range expanded(double lo, double hi, bool padding, const detail::Axis& axis) {
+    if (detail::logarithmic(axis)) {
+        const double a = std::log10(lo), b = std::log10(hi);
+        const double pad  = b > a ? (padding ? (b - a) * .05 : 0.) : .5;
+        const double left = std::pow(10., a - pad), right = std::pow(10., b + pad);
+        return {pad > 0 && left > 0 ? std::min(lo, left) : lo,
+                pad > 0 && std::isfinite(right) ? std::max(hi, right) : hi};
+    }
+    const double pad = hi > lo ? (padding ? (hi - lo) * 0.05 : 0) : std::max(1.0, std::abs(lo) * 0.05);
+    const double min = std::isfinite(lo - pad) ? lo - pad : lo;
+    const double max = std::isfinite(hi + pad) ? hi + pad : hi;
+    if (!std::isfinite(max - min))
+        return {lo, hi};
+    return {min, max};
 }
-QString reading(const LineChart::Sample& s) {
-    return QStringLiteral("%1  [%2]  X %3   Y %4").arg(s.seriesId).arg(s.index).arg(number(s.x), number(s.y));
+QString deltaText(detail::Axis axis, double value) {
+    axis.scale = LineChart::AxisScale::Linear;
+    if (axis.format == LineChart::AxisFormat::DateTimeUtc)
+        axis.format = LineChart::AxisFormat::ElapsedTime;
+    return detail::formatValue(axis, value);
 }
+QString reading(const LineChart& chart, const LineChart::Sample& s) {
+    return QStringLiteral("%1  [%2]  X %3   Y %4")
+        .arg(s.seriesId)
+        .arg(s.index)
+        .arg(chart.formatAxisValue(Qt::Horizontal, s.x), chart.formatAxisValue(Qt::Vertical, s.y));
+}
+
 }
 
 // Qt 合成的普通覆盖层：鼠标移动和游标读数不需要重传或读回 GL 数据。
 class LineChartOverlay final : public QWidget {
-public:
+  public:
     explicit LineChartOverlay(LineChart& chart) : QWidget(&chart), m_chart(chart) {
         connect(&chart, &BaseGLWidget::themeChanged, this, [this] { update(); });
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setFocusPolicy(Qt::NoFocus);
     }
 
+    void updateInteraction() {
+        const auto dirty = m_paintedInteraction.united(m_chart.interactionRegion(nullptr));
+        if (!dirty.isEmpty())
+            update(dirty);
+    }
+
     void updateHover() {
         // 连续移动可能合并为一次绘制，旧区域始终取最后实际绘制的位置。
-        const auto plot=m_chart.plotRect().intersected(QRectF(rect()));
-        const auto dirty=QRegion(m_paintedHover).united(hover(plot,nullptr));
-        if (!dirty.isEmpty()) update(dirty);
+        const auto plot  = m_chart.plotRect().intersected(QRectF(rect()));
+        const auto dirty = QRegion(m_paintedHover).united(hover(plot, nullptr));
+        if (!dirty.isEmpty())
+            update(dirty);
     }
-protected:
+
+  protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        if (m_chart.m_panels) { m_chart.paintTimeCursor(p); return; }
-        const QRectF plot = m_chart.plotRect().intersected(QRectF(rect()));
-        if (!plot.isValid()) return;
-        p.setClipRect(plot);
-        QStringList rows;
-        if (m_chart.m_cursorsEnabled) {
-            for (int i=0;i<2;++i) if (auto s=m_chart.cursor(i)) {
-                auto pos=m_chart.mapFromChart({s->x,s->y});
-                if (!pos) continue;
-                const auto& theme = m_chart.theme();
-                const QColor color = i == 0 ? (theme ? theme->cursorA : QColor(255, 214, 92))
-                                            : (theme ? theme->cursorB : QColor(245, 139, 206));
-                p.setPen(QPen(color,1,Qt::DashLine));
-                p.drawLine(QPointF(pos->x(),plot.top()),QPointF(pos->x(),plot.bottom()));
-                p.drawLine(QPointF(plot.left(),pos->y()),QPointF(plot.right(),pos->y()));
-                p.setBrush(color); p.drawEllipse(*pos,4,4);
-                rows << QString(i==0 ? "A  " : "B  ")+reading(*s);
-            }
-            const auto a=m_chart.cursor(0), b=m_chart.cursor(1);
-            if (a && b) rows << QStringLiteral("ΔX %1   ΔY %2").arg(number(b->x-a->x),number(b->y-a->y));
+        m_paintedInteraction = m_chart.interactionRegion(&p);
+        if (m_chart.m_panels) {
+            m_chart.paintTimeCursor(p);
+            return;
         }
-        if (!rows.isEmpty()) card(plot,rows.join('\n'),plot.topLeft()+QPointF(10,10),&p);
-        m_paintedHover=hover(plot,&p);
+        const QRectF plot = m_chart.plotRect().intersected(QRectF(rect()));
+        if (!plot.isValid())
+            return;
+        p.setClipRect(plot);
+        QStringList            rows;
+        std::array<QPointF, 2> markers;
+        size_t                 markerCount = 0;
+        if (m_chart.m_cursorsEnabled) {
+            for (int i = 0; i < 2; ++i)
+                if (auto s = m_chart.cursor(i)) {
+                    auto pos = m_chart.mapFromChart({s->x, s->y});
+                    if (!pos)
+                        continue;
+                    const auto&  theme = m_chart.theme();
+                    const QColor color = i == 0 ? (theme ? theme->cursorA : QColor(255, 214, 92))
+                                                : (theme ? theme->cursorB : QColor(245, 139, 206));
+                    p.setPen(QPen(color, 1, Qt::DashLine));
+                    p.drawLine(QPointF(pos->x(), plot.top()), QPointF(pos->x(), plot.bottom()));
+                    p.drawLine(QPointF(plot.left(), pos->y()), QPointF(plot.right(), pos->y()));
+                    p.setBrush(color);
+                    p.drawEllipse(*pos, 4, 4);
+                    if (plot.contains(*pos))
+                        markers[markerCount++] = *pos;
+                    rows << m_chart.cursorRow(i, *s);
+                }
+            rows << m_chart.measurementRows();
+        }
+        if (!rows.isEmpty())
+            card(plot, rows.join('\n'), plot.topLeft() + QPointF(10, 10), &p, {markers.data(), markerCount});
+        m_paintedHover = hover(plot, &p);
     }
-private:
-    QRectF card(QRectF plot,const QString& text,QPointF at,QPainter* p) const {
-        const auto metrics=p?p->fontMetrics():fontMetrics();
-        QRectF box=metrics.boundingRect(QRect(0,0,10000,1000),Qt::TextExpandTabs,text);
-        box.adjust(-7,-4,7,4);
+
+  private:
+    QRectF
+    card(QRectF plot, const QString& text, QPointF at, QPainter* p, std::span<const QPointF> markers = {}) const {
+        const auto metrics = p ? p->fontMetrics() : fontMetrics();
+        QRectF     box     = metrics.boundingRect(QRect(0, 0, 10000, 1000), Qt::TextExpandTabs, text);
+        box.adjust(-7, -4, 7, 4);
         box.moveTopLeft(at);
-        box.moveLeft(std::clamp(box.left(),plot.left(),std::max(plot.left(),plot.right()-box.width())));
-        box.moveTop(std::clamp(box.top(),plot.top(),std::max(plot.top(),plot.bottom()-box.height())));
+        box.moveLeft(std::clamp(box.left(), plot.left(), std::max(plot.left(), plot.right() - box.width())));
+        box.moveTop(std::clamp(box.top(), plot.top(), std::max(plot.top(), plot.bottom() - box.height())));
+        // 默认左上角。仅在读数框遮挡测量点时尝试其余三个角。
+        if (!markers.empty()) {
+            const double right  = std::max(plot.left(), plot.right() - box.width() - 10);
+            const double bottom = std::max(plot.top(), plot.bottom() - box.height() - 10);
+            for (QPointF origin :
+                 {box.topLeft(), QPointF(right, box.top()), QPointF(box.left(), bottom), QPointF(right, bottom)}) {
+                const auto bounds = QRectF(origin, box.size()).adjusted(-6, -6, 6, 6);
+                if (std::none_of(markers.begin(), markers.end(), [&](QPointF pos) { return bounds.contains(pos); })) {
+                    box.moveTopLeft(origin);
+                    break;
+                }
+            }
+        }
         if (p) {
             const auto& theme = m_chart.theme();
             p->setPen(theme ? theme->panelBorder : QColor(180, 200, 220));
             p->setBrush(theme ? theme->panelBackground : QColor(16, 26, 42, 235));
             p->drawRoundedRect(box, 3, 3);
             p->setPen(theme ? theme->panelText : QColor(Qt::white));
-            p->drawText(box.adjusted(7,4,-7,-4),Qt::AlignLeft | Qt::AlignVCenter,text);
+            p->drawText(box.adjusted(7, 4, -7, -4), Qt::AlignLeft | Qt::AlignVCenter, text);
         }
         return box;
     }
-    QRect hover(QRectF plot,QPainter* p) const {
-        if (!m_chart.m_hoverEnabled || !m_chart.m_hover || !plot.isValid()) return {};
-        const auto& s=*m_chart.m_hover;
-        const auto pos=m_chart.mapFromChart({s.x,s.y});
-        if (!pos || !plot.contains(*pos)) return {};
+    QRect hover(QRectF plot, QPainter* p) const {
+        if (!m_chart.m_hoverEnabled || !m_chart.m_hover || !plot.isValid())
+            return {};
+        const auto& s   = *m_chart.m_hover;
+        const auto  pos = m_chart.mapFromChart({s.x, s.y});
+        if (!pos || !plot.contains(*pos))
+            return {};
         if (p) {
             const auto& theme = m_chart.theme();
             p->setPen(QPen(theme ? theme->titleText : QColor(Qt::white), 1.5));
             p->setBrush(Qt::NoBrush);
             p->drawEllipse(*pos, 5, 5);
         }
-        const auto box=card(plot,reading(s),*pos+QPointF(14,18),p);
-        const QRectF marker(*pos-QPointF(5,5),QSizeF(10,10));
-        const double pad=1+1/devicePixelRatioF();
-        return box.united(marker).adjusted(-pad,-pad,pad,pad).intersected(QRectF(rect())).toAlignedRect();
+        const auto   box = card(plot, reading(m_chart,s), *pos + QPointF(14, 18), p);
+        const QRectF marker(*pos - QPointF(5, 5), QSizeF(10, 10));
+        const double pad = 1 + 1 / devicePixelRatioF();
+        return box.united(marker).adjusted(-pad, -pad, pad, pad).intersected(QRectF(rect())).toAlignedRect();
     }
-    QRect m_paintedHover;
+    QRegion    m_paintedInteraction;
+    QRect      m_paintedHover;
     LineChart& m_chart;
 };
 
@@ -254,7 +312,7 @@ const LineChart::Series* LineChart::findSeries(const QString& id) const {
     return index<0 ? nullptr : &m_series.at(index);
 }
 
-LineChart::LineChart(QWidget* parent) : Coordinate2D(parent) {
+LineChart::LineChart(QWidget* parent) : Coordinate2D(parent), m_interaction(std::make_unique<Interaction>()) {
     m_data=std::make_unique<Data>();
     m_layout=std::make_unique<Layout>();
     setFormat(chartSurfaceFormat());
@@ -276,6 +334,96 @@ void LineChart::cleanupGL() {
     QObject::disconnect(m_contextConnection);
     if (m_gpu) { makeCurrent(); m_gpu.reset(); doneCurrent(); }
     m_data->repack=true;
+}
+
+bool LineChart::acceptsScales(const AxisOptions& x, const AxisOptions& y) const {
+    if (!detail::validAxis(x) || !detail::validAxis(y))
+        return false;
+    if (!detail::logarithmic(x) && !detail::logarithmic(y))
+        return true;
+    for (qsizetype i = 0; i < m_series.size(); ++i) {
+        const auto& s = m_series.at(i);
+        if (s.y.isEmpty())
+            continue;
+        if ((detail::logarithmic(x) && m_data->streams.at(i).xAt(s, 0) <= 0) ||
+            (detail::logarithmic(y) && m_data->yBounds.at(i).min <= 0))
+            return false;
+    }
+    return true;
+}
+
+void LineChart::applyAxes(const AxisOptions& x, const AxisOptions& y) {
+    const bool rescale = x.scale != m_xAxis.scale || y.scale != m_yAxis.scale;
+    m_xAxis            = x;
+    m_yAxis            = y;
+    m_layout->valid    = false;
+    if (rescale)
+        m_data->repack = true;
+    // 线性轴的旧留白可能越过零。切换时只替换不再有效的量程，空轴保留首帧适配。
+    const Range fallback{1, 10};
+    Range       allX{}, allY{};
+    bool        first = true;
+    for (qsizetype i = 0; i < m_series.size(); ++i) {
+        const auto& s = m_series.at(i);
+        if (s.y.isEmpty())
+            continue;
+        const auto& stream = m_data->streams.at(i);
+        const auto  bounds = m_data->yBounds.at(i);
+        const auto  fx     = expanded(stream.xAt(s, 0), stream.xAt(s, s.y.size() - 1), false, x);
+        const auto  fy     = expanded(bounds.min, bounds.max, true, y);
+        if (m_panels) {
+            m_panels->items[i].fitX = fx;
+            m_panels->items[i].fitY = fy;
+        } else if (!isDrawable(s))
+            continue;
+        allX  = first ? fx : Range{std::min(allX.min, fx.min), std::max(allX.max, fx.max)};
+        allY  = first ? fy : Range{std::min(allY.min, fy.min), std::max(allY.max, fy.max)};
+        first = false;
+    }
+    if (first)
+        allX = allY = fallback;
+    if (!detail::acceptsRange(m_x, x))
+        m_x = allX;
+    if (!detail::acceptsRange(m_y, y))
+        m_y = allY;
+    if (m_panels)
+        for (auto& item : m_panels->items) {
+            item.valid = false;
+            if (!detail::acceptsRange(item.viewX, x))
+                item.viewX = m_panels->linked.testFlag(Qt::Horizontal) ? allX : item.hasData ? item.fitX : fallback;
+            if (!detail::acceptsRange(item.viewY, y))
+                item.viewY = m_panels->linked.testFlag(Qt::Vertical) ? allY : item.hasData ? item.fitY : fallback;
+        }
+}
+void LineChart::updateAxesLayout() {
+    m_hover.reset();
+    updateTicks();
+    invalidateCoordinateText();
+    refreshSelectionProjection(true);
+    update();
+    updateOverlay();
+}
+bool LineChart::setAxisOptions(Qt::Orientation axis, const AxisOptions& options) {
+    if (axis != Qt::Horizontal && axis != Qt::Vertical)
+        return false;
+    if (axisOptions(axis) == options)
+        return true;
+    const auto x = axis == Qt::Horizontal ? options : m_xAxis;
+    const auto y = axis == Qt::Vertical ? options : m_yAxis;
+    if (!acceptsScales(x, y))
+        return false;
+    const bool rescale = x.scale != m_xAxis.scale || y.scale != m_yAxis.scale;
+    const auto before  = captureView();
+    cancelBoxZoom();
+    cancelSelection();
+    applyAxes(x, y);
+    if (rescale)
+        clearViewHistory();
+    updateAxesLayout();
+    emit axisOptionsChanged();
+    if (before != captureView())
+        emit viewRangeChanged();
+    return true;
 }
 
 bool LineChart::setSeries(QVector<Series> series) {
@@ -305,6 +453,7 @@ bool LineChart::setSeries(QVector<Series> series) {
             if (!(s.x[i] >= s.x[i - 1])) return false;
         double low, high;
         if (!detail::seriesBounds(s.y, low, high)) return false;
+        if ((detail::logarithmic(m_xAxis) && first<=0) || (detail::logarithmic(m_yAxis) && low<=0)) return false;
         yBounds.append({low, high});
         xmin=std::min(xmin,first); xmax=std::max(xmax,last);
         ymin=std::min(ymin,low); ymax=std::max(ymax,high);
@@ -378,7 +527,11 @@ bool LineChart::appendSamples(const QVector<SampleBatch>& batches, qsizetype max
                 return false;
             continue;
         }
-        if (!m_data->streams[i].plan(m_series.at(i), m_data->yBounds.at(i), batch, maxSamples, change))
+        if ((detail::logarithmic(m_xAxis) && (batch.x.isEmpty()?m_series.at(i).xStart:batch.x.first())<=0) ||
+            (detail::logarithmic(m_yAxis) && std::any_of(batch.y.cbegin(),batch.y.cend(),[](double y){return y<=0;})))
+            return false;
+        if (!m_data->streams[i].plan(m_series.at(i), m_data->yBounds.at(i), batch, maxSamples, change) ||
+            (detail::logarithmic(m_xAxis) && change.x.min<=0))
             return false;
         any = true;
     }
@@ -400,7 +553,7 @@ bool LineChart::appendSamples(const QVector<SampleBatch>& batches, qsizetype max
             return false;
         count += size;
         const bool uniform = change.size ? change.batch->x.isEmpty() : s.x.isEmpty();
-        totalScalars += (size + 1) * (uniform ? 1 : 2);
+        totalScalars += (size + 1) * (uniform && !detail::logarithmic(m_xAxis) ? 1 : 2);
         const Range x = change.size ? change.x : Range{stream.xAt(s, 0), stream.xAt(s, size - 1)};
         const Range y = change.size ? change.y : m_data->yBounds.at(i);
         xmin          = std::min(xmin, x.min);
@@ -447,8 +600,8 @@ void LineChart::refreshData(bool hasData, bool replacement) {
             const auto& s      = m_series.at(i);
             const auto& stream = m_data->streams.at(i);
             const auto  y      = m_data->yBounds.at(i);
-            item.fitX          = expanded(stream.xAt(s, 0), stream.xAt(s, s.y.size() - 1), false);
-            item.fitY          = expanded(y.min, y.max, true);
+            item.fitX          = expanded(stream.xAt(s, 0), stream.xAt(s, s.y.size() - 1), false,m_xAxis);
+            item.fitY          = expanded(y.min, y.max, true,m_yAxis);
             if (!item.initialized.testFlag(Qt::Horizontal)) {
                 item.viewX = item.fitX;
                 relayout   = true;
@@ -459,7 +612,7 @@ void LineChart::refreshData(bool hasData, bool replacement) {
             }
             item.initialized = Qt::Horizontal | Qt::Vertical;
         }
-        if (m_initialFit && hasData)
+        if (m_initialFitAxes && hasData)
             fitToData();
         else if (relayout)
             layoutPanels();
@@ -467,8 +620,8 @@ void LineChart::refreshData(bool hasData, bool replacement) {
         updateOverlay();
         return;
     }
-    if (m_initialFit && hasData)
-        fitToData();
+    if (m_initialFitAxes && hasData)
+        fitToData(m_initialFitAxes);
     m_hover =
         m_hoverEnabled && m_hoverPosition && !m_panning && m_dragCursor < 0 ? sampleAt(*m_hoverPosition) : std::nullopt;
     update();
@@ -476,6 +629,9 @@ void LineChart::refreshData(bool hasData, bool replacement) {
     emit cursorsChanged();
 }
 void LineChart::clear() {
+    cancelBoxZoom();
+    clearViewHistory();
+    setCrosshair({});
     if (m_legend) m_legend->resetEntries();
     setSeries({}); clearCursors();
 }
@@ -536,33 +692,58 @@ bool LineChart::setViewRange(Range x,Range y) {
     if (m_panels) return false;
     return setViewRangeAt(x,y,{},{},{});
 }
-bool LineChart::setViewRangeAt(Range x,Range y,QPointF pixel,QPointF value,Qt::Orientations anchoredAxes) {
-    if (!valid(x) || !valid(y)) return false;
-    m_initialFit=false;
-    if (!anchoredAxes && x.min==m_x.min && x.max==m_x.max && y.min==m_y.min && y.max==m_y.max) return true;
-    const auto previousX=m_x,previousY=m_y;
-    m_x=x; m_y=y;
-    correctAnchor(-1,m_x,m_y,pixel,value,anchoredAxes);
-    if(m_x.min==previousX.min && m_x.max==previousX.max && m_y.min==previousY.min && m_y.max==previousY.max) return true;
+Qt::Orientations LineChart::initializedAxes(int panel) const {
+    if (m_panels)
+        return m_panels->items.at(panel).initialized;
+    return (Qt::Horizontal | Qt::Vertical) & ~m_initialFitAxes;
+}
+bool LineChart::setViewRangeAt(Range            x,
+                               Range            y,
+                               QPointF          pixel,
+                               QPointF          value,
+                               Qt::Orientations anchoredAxes,
+                               Qt::Orientations assignedAxes) {
+    if (!validView(x,y))
+        return false;
+    // 联动可能早于首批数据。仅固定收到的轴，其他轴仍需在首帧按本图数据取量程。
+    m_initialFitAxes &= ~assignedAxes;
+    if (!anchoredAxes && x.min == m_x.min && x.max == m_x.max && y.min == m_y.min && y.max == m_y.max)
+        return true;
+    const auto previousX = m_x, previousY = m_y;
+    m_x = x;
+    m_y = y;
+    correctAnchor(-1, m_x, m_y, pixel, value, anchoredAxes);
+    if (m_x.min == previousX.min && m_x.max == previousX.max && m_y.min == previousY.min && m_y.max == previousY.max)
+        return true;
     refreshSelectionProjection();
-    m_hover.reset(); update(); updateOverlay(); emit viewRangeChanged(); return true;
+    m_hover.reset();
+    update();
+    updateOverlay();
+    emit viewRangeChanged();
+    return true;
 }
 // 刻度字宽变化后以最终绘图区校正滚轮和拖动锚点。
-void LineChart::correctAnchor(int panel,Range& x,Range& y,QPointF pixel,QPointF value,Qt::Orientations axes) {
-    for (int pass=0;;++pass) {
+void LineChart::correctAnchor(int panel, Range& x, Range& y, QPointF pixel, QPointF value, Qt::Orientations axes) {
+    for (int pass = 0;; ++pass) {
         updateTicks();
-        if (!axes || pass==8) return;
-        const auto mapped=panel<0?mapToChart(pixel):mapToPanel(panel,pixel);
-        const auto projected=panel<0?mapFromChart(value):mapFromPanel(panel,value);
-        if (!mapped || !projected) return;
-        const bool horizontal=axes.testFlag(Qt::Horizontal),vertical=axes.testFlag(Qt::Vertical);
-        if ((!horizontal || std::abs(projected->x()-pixel.x())<0.00001) &&
-            (!vertical || std::abs(projected->y()-pixel.y())<0.00001)) return;
-        const double dx=horizontal?value.x()-mapped->x():0,dy=vertical?value.y()-mapped->y():0;
-        const Range nextX{x.min+dx,x.max+dx},nextY{y.min+dy,y.max+dy};
-        if (!valid(nextX) || !valid(nextY)) return;
-        if (nextX.min==x.min && nextX.max==x.max && nextY.min==y.min && nextY.max==y.max) return;
-        x=nextX; y=nextY;
+        if (!axes || pass == 8)
+            return;
+        const auto mapped    = panel < 0 ? mapToChart(pixel) : mapToPanel(panel, pixel);
+        const auto projected = panel < 0 ? mapFromChart(value) : mapFromPanel(panel, value);
+        if (!mapped || !projected)
+            return;
+        const bool horizontal = axes.testFlag(Qt::Horizontal), vertical = axes.testFlag(Qt::Vertical);
+        if ((!horizontal || std::abs(projected->x() - pixel.x()) < 0.00001) &&
+            (!vertical || std::abs(projected->y() - pixel.y()) < 0.00001))
+            return;
+        const Range nextX = horizontal ? detail::shifted(x, m_xAxis, mapped->x(), value.x()) : x;
+        const Range nextY = vertical ? detail::shifted(y, m_yAxis, mapped->y(), value.y()) : y;
+        if (!validView(nextX, nextY))
+            return;
+        if (nextX.min == x.min && nextX.max == x.max && nextY.min == y.min && nextY.max == y.max)
+            return;
+        x = nextX;
+        y = nextY;
     }
 }
 
@@ -577,8 +758,8 @@ void LineChart::fitToData(Qt::Orientations axes) {
         ymin=std::min(ymin,m_data->yBounds.at(i).min); ymax=std::max(ymax,m_data->yBounds.at(i).max);
     }
     if (!std::isfinite(xmin)) return;
-    setViewRange(axes.testFlag(Qt::Horizontal)?expanded(xmin,xmax,false):m_x,
-                 axes.testFlag(Qt::Vertical)?expanded(ymin,ymax,true):m_y);
+    setViewRange(axes.testFlag(Qt::Horizontal)?expanded(xmin,xmax,false,m_xAxis):m_x,
+                 axes.testFlag(Qt::Vertical)?expanded(ymin,ymax,true,m_yAxis):m_y);
 }
 void LineChart::updateTicks() {
     updateCoordinateLayout();
@@ -686,9 +867,10 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         const TickMeasurements::Key key{{range.min,range.max},pixels};
         const auto found=cache.ticks.constFind(key);
         if (found!=cache.ticks.cend()) return found.value();
-        auto ticks=convert(detail::linearTicks(range.min,range.max,pixels,vertical,[&](const QString& text) {
+        const auto& options=vertical?m_yAxis:m_xAxis;
+        auto ticks=convert(detail::axisTicks(options,range,pixels,vertical,[&](const QString& text) {
             return (vertical?metrics.height():cache.measure(metrics,text).width())+4.0;
-        }),range);
+        }),detail::projected(range,options));
         while(ticks.size()>1) {
             double end=-std::numeric_limits<double>::infinity(); bool overlap=false;
             for(const auto& tick:ticks) {
@@ -795,6 +977,7 @@ void LineChart::collectCoordinateText(QPainter&,QVector<TextRenderer::ScreenLabe
             }
     } else if(m_layout) labels+=m_layout->labels;
 }
+void LineChart::updateInteractionOverlay() { if (m_overlay) m_overlay->updateInteraction(); }
 void LineChart::updateOverlay() { if (m_overlay) m_overlay->update(); }
 void LineChart::setHoverEnabled(bool enabled) {
     m_hoverEnabled=enabled;
@@ -834,72 +1017,101 @@ void LineChart::clearCursors() {
     emit cursorsChanged();
 }
 
-std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double radius) const {
-    const int panel=panelAt(pos);
-    const auto plot=m_panels?panelPlotRect(panel):plotRect();
-    if (!plot.contains(pos) || !std::isfinite(radius) || radius<0) return {};
-    const auto range=m_panels?panelRange(panel):chartDataRect();
-    const auto value=toData(pos,plot,range);
-    const double dx=range.width()*radius/plot.width();
-    double distance=radius*radius;
+std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos, double radius) const {
+    const int  panel = panelAt(pos);
+    const auto plot  = m_panels ? panelPlotRect(panel) : plotRect();
+    if (!plot.contains(pos) || !std::isfinite(radius) || radius < 0)
+        return {};
+    const auto   range = m_panels ? panelRange(panel) : chartDataRect();
+    const auto   value = plotToDataPoint(pos, plot, range);
+    const double dx    = range.width() * radius / plot.width();
+    const bool   logX  = detail::logarithmic(m_xAxis);
+    const double low =
+        logX ? plotToDataPoint({std::max(plot.left(), pos.x() - radius), pos.y()}, plot, range).x() : value.x() - dx;
+    const double high =
+        logX ? plotToDataPoint({std::min(plot.right(), pos.x() + radius), pos.y()}, plot, range).x() : value.x() + dx;
+    double                distance = radius * radius;
     std::optional<Sample> result;
-    for (int j=0;j<m_series.size();++j) {
-        if (m_panels && panel!=j) continue;
-        const auto& s=m_series.at(j);
-        if (!isDrawable(s) || s.y.isEmpty()) continue;
+    for (int j = 0; j < m_series.size(); ++j) {
+        if (m_panels && panel != j)
+            continue;
+        const auto& s = m_series.at(j);
+        if (!isDrawable(s) || s.y.isEmpty())
+            continue;
         // Y 投影单调递减。沿用逐点投影和平方距离，保留边界及后序列等距优先规则。
-        const auto& stream=m_data->streams.at(j);
-        const auto y=m_data->yBounds.at(j);
-        const double top=toWidget({0,y.max},plot,range).y()-pos.y();
-        if (top>0 && top*top>distance) continue;
-        const double bottom=toWidget({0,y.min},plot,range).y()-pos.y();
-        if (bottom<0 && bottom*bottom>distance) continue;
-        const double low=value.x()-dx, high=value.x()+dx;
+        const auto&  stream = m_data->streams.at(j);
+        const auto   y      = m_data->yBounds.at(j);
+        const double top    = dataToPlotPoint({range.left(), y.max}, plot, range).y() - pos.y();
+        if (top > 0 && top * top > distance)
+            continue;
+        const double bottom = dataToPlotPoint({range.left(), y.min}, plot, range).y() - pos.y();
+        if (bottom < 0 && bottom * bottom > distance)
+            continue;
         // 整条序列落在同一条竖线上时，水平距离无法进一步缩小搜索范围。
-        const double firstX=stream.xAt(s,0);
-        if (firstX==stream.xAt(s,s.y.size()-1)) {
-            if (firstX<low || firstX>high) continue;
-            const double pixelX=toWidget({firstX,0},plot,range).x();
-            const double deltaX=pixelX-pos.x();
-            if (pixelX<plot.left() || pixelX>plot.right() || deltaX*deltaX>distance) continue;
-            qsizetype best=-1;
-            for (qsizetype i=0;i<s.y.size();++i) {
-                const double pixelY=std::lerp(plot.bottom(),plot.top(),(stream.yAt(s,i)-range.top())/range.height());
-                if (pixelY<plot.top() || pixelY>plot.bottom()) continue;
-                const QPointF delta{deltaX,pixelY-pos.y()};
-                const double d=QPointF::dotProduct(delta,delta);
-                if (d<=distance) { distance=d; best=i; }
+        const double firstX = stream.xAt(s, 0);
+        if (firstX == stream.xAt(s, s.y.size() - 1)) {
+            if (firstX < low || firstX > high)
+                continue;
+            const double pixelX = dataToPlotPoint({firstX, range.top()}, plot, range).x();
+            const double deltaX = pixelX - pos.x();
+            if (pixelX < plot.left() || pixelX > plot.right() || deltaX * deltaX > distance)
+                continue;
+            qsizetype best = -1;
+            for (qsizetype i = 0; i < s.y.size(); ++i) {
+                const double pixelY =
+                    detail::logarithmic(m_yAxis)
+                        ? dataToPlotPoint({firstX, stream.yAt(s, i)}, plot, range).y()
+                        : std::lerp(plot.bottom(), plot.top(), (stream.yAt(s, i) - range.top()) / range.height());
+                if (pixelY < plot.top() || pixelY > plot.bottom())
+                    continue;
+                const QPointF delta{deltaX, pixelY - pos.y()};
+                const double  d = QPointF::dotProduct(delta, delta);
+                if (d <= distance) {
+                    distance = d;
+                    best     = i;
+                }
             }
-            if (best>=0) result=Sample{s.id,best,firstX,stream.yAt(s,best)};
+            if (best >= 0)
+                result = Sample{s.id, best, firstX, stream.yAt(s, best)};
             continue;
         }
         // 按实际 X 二分，等间隔数据也可能因舍入出现重复坐标。
-        qsizetype right=0,end=s.y.size();
-        while (right<end) {
-            const auto mid=right+(end-right)/2;
-            if (stream.xAt(s,mid)<value.x()) right=mid+1;
-            else end=mid;
+        qsizetype right = 0, end = s.y.size();
+        while (right < end) {
+            const auto mid = right + (end - right) / 2;
+            if (stream.xAt(s, mid) < value.x())
+                right = mid + 1;
+            else
+                end = mid;
         }
-        qsizetype left=right-1,best=-1;
-        const auto visit=[&](qsizetype i,int direction) {
-            const double x=stream.xAt(s,i);
-            if (x<low || x>high) return false;
-            const QPointF pixel=toWidget({x,stream.yAt(s,i)},plot,range);
-            const auto delta=pixel-pos;
+        qsizetype  left = right - 1, best = -1;
+        const auto visit = [&](qsizetype i, int direction) {
+            const double x = stream.xAt(s, i);
+            if (x < low || x > high)
+                return false;
+            const QPointF pixel = dataToPlotPoint({x, stream.yAt(s, i)}, plot, range);
+            const auto    delta = pixel - pos;
             // 仅当投影已越过鼠标且水平距离严格超出当前半径时，才可停止这一侧。
-            if (direction*delta.x()>0 && delta.x()*delta.x()>distance) return false;
+            if (direction * delta.x() > 0 && delta.x() * delta.x() > distance)
+                return false;
             if (plot.contains(pixel)) {
-                const double d=QPointF::dotProduct(delta,delta);
+                const double d = QPointF::dotProduct(delta, delta);
                 // 保持原顺序扫描的平局规则：后序列、较大索引优先。
-                if (d<distance || (d==distance && i>best)) { distance=d; best=i; }
+                if (d < distance || (d == distance && i > best)) {
+                    distance = d;
+                    best     = i;
+                }
             }
             return true;
         };
-        while (left>=0 || right<s.y.size()) {
-            if (left>=0 && !visit(left--,-1)) left=-1;
-            if (right<s.y.size() && !visit(right++,1)) right=s.y.size();
+        while (left >= 0 || right < s.y.size()) {
+            if (left >= 0 && !visit(left--, -1))
+                left = -1;
+            if (right < s.y.size() && !visit(right++, 1))
+                right = s.y.size();
         }
-        if (best>=0) result=Sample{s.id,best,stream.xAt(s,best),stream.yAt(s,best)};
+        if (best >= 0)
+            result = Sample{s.id, best, stream.xAt(s, best), stream.yAt(s, best)};
     }
     return result;
 }
@@ -916,21 +1128,82 @@ Qt::Orientations LineChart::axesFor(Qt::KeyboardModifiers mods) const {
     if (mods.testFlag(Qt::ControlModifier)) return Qt::Vertical;
     return m_axes;
 }
-bool LineChart::setPanelGrid(int rows,int columns) {
-    if (rows<0 || columns<0 || (!rows)!=(!columns) || qint64(rows)*columns>INT_MAX) return false;
-    if (m_legend) setLegendEnabled(false);
+QString LineChart::cursorRow(int index, const Sample& sample) const {
+    return QString(index == 0 ? "A  " : "B  ") + reading(*this, sample);
+}
+
+QStringList LineChart::measurementRows() const {
+    QStringList rows;
+    if (const auto value = cursorMeasurement()) {
+        rows << QStringLiteral("ΔX %1   ΔY %2").arg(deltaText(m_xAxis, value->deltaX), deltaText(m_yAxis, value->deltaY));
+        if (value->frequencyHz)
+            rows << QStringLiteral("1/|ΔX|  %1 Hz").arg(QString::number(*value->frequencyHz, 'g', 8));
+    }
+    return rows;
+}
+
+int LineChart::panelCount() const { return m_panels ? int(m_panels->items.size()) : 0; }
+
+QVector<LineChart::View> LineChart::captureView() const {
+    if (!m_panels)
+        return {{m_x, m_y, {}}};
+    QVector<View> result;
+    result.reserve(m_panels->items.size());
+    for (const auto& item : std::as_const(m_panels->items))
+        result.append({item.viewX, item.viewY, item.initialized});
+    return result;
+}
+
+void LineChart::restoreView(const QVector<View>& snapshot, const QVector<View>& other) {
+    // 只恢复这一步改变过的轴，保留后续实时跟随或外部联动更新的其余范围。
+    if (!m_panels) {
+        const auto& view = snapshot.first();
+        setViewRange(view.x == other.first().x ? m_x : view.x, view.y == other.first().y ? m_y : view.y);
+        return;
+    }
+    if (snapshot.size() != m_panels->items.size())
+        return;
+    for (int i = 0; i < snapshot.size(); ++i) {
+        const auto& view  = snapshot.at(i);
+        auto&       panel = m_panels->items[i];
+        if (view.x != other.at(i).x)
+            panel.viewX = view.x;
+        if (view.y != other.at(i).y)
+            panel.viewY = view.y;
+        const auto changed = view.initialized ^ other.at(i).initialized;
+        panel.initialized  = (panel.initialized & ~changed) | (view.initialized & changed);
+    }
+    m_initialFitAxes = {};
+    layoutPanels();
+    update();
+    updateOverlay();
+    emit viewRangeChanged();
+}
+
+bool LineChart::setPanelGrid(int rows, int columns) {
+    if (rows < 0 || columns < 0 || (!rows) != (!columns) || qint64(rows) * columns > INT_MAX)
+        return false;
+    if (m_legend)
+        setLegendEnabled(false);
     m_panels.reset();
     if (rows) {
-        m_panels=std::make_unique<Panels>();
-        m_panels->rows.fill(1,rows);
-        m_panels->columns.fill(1,columns);
-        m_panels->items.resize(rows*columns);
+        m_panels = std::make_unique<Panels>();
+        m_panels->rows.fill(1, rows);
+        m_panels->columns.fill(1, columns);
+        m_panels->items.resize(rows * columns);
+        // 新网格可能比旧序列少。空图先使用合法的默认量程，不读取尚未清空的旧序列。
+        for (auto& item : m_panels->items) {
+            if (detail::logarithmic(m_xAxis))
+                item.viewX = {1, 10};
+            if (detail::logarithmic(m_yAxis))
+                item.viewY = {1, 10};
+        }
     }
-    m_panning=false;
-    m_dragCursor=-1;
+    m_panning    = false;
+    m_dragCursor = -1;
     unsetCursor();
-    m_layout->valid=false;
-    m_initialFit=true;
+    m_layout->valid  = false;
+    m_initialFitAxes = Qt::Horizontal | Qt::Vertical;
     invalidateCoordinateText();
     clear();
     updateTicks();
@@ -1060,16 +1333,24 @@ int LineChart::panelAt(QPointF pos) const {
     return -1;
 }
 
-std::optional<QPointF> LineChart::mapToPanel(int i,QPointF pos) const {
-    const auto plot=panelPlotRect(i);
-    if (!plot.isValid()) return {};
-    return toData(pos,plot,panelRange(i));
+std::optional<QPointF> LineChart::mapToPanel(int i, QPointF pos) const {
+    const auto plot = panelPlotRect(i);
+    if (!plot.isValid())
+        return {};
+    const auto result = plotToDataPoint(pos, plot, panelRange(i));
+    if (!std::isfinite(result.x()) || !std::isfinite(result.y()))
+        return {};
+    return result;
 }
 
-std::optional<QPointF> LineChart::mapFromPanel(int i,QPointF value) const {
-    const auto plot=panelPlotRect(i);
-    if (!plot.isValid()) return {};
-    return toWidget(value,plot,panelRange(i));
+std::optional<QPointF> LineChart::mapFromPanel(int i, QPointF value) const {
+    const auto plot = panelPlotRect(i);
+    if (!plot.isValid())
+        return {};
+    const auto result = dataToPlotPoint(value, plot, panelRange(i));
+    if (!std::isfinite(result.x()) || !std::isfinite(result.y()))
+        return {};
+    return result;
 }
 
 void LineChart::setTimeCursor(std::optional<double> x) {
@@ -1085,12 +1366,20 @@ void LineChart::paintTimeCursor(QPainter& painter) {
     m_panels->paintedTime=m_panels->timeLines(*this,&painter);
 }
 
+Qt::Orientations LineChart::linkedAxes() const { return m_panels ? m_panels->linked : Qt::Orientations{}; }
+
 void LineChart::setLinkedAxes(Qt::Orientations axes) {
-    if (!m_panels) return;
-    m_panels->linked=axes;
-    if (!m_initialFit && axes) {
-        const auto& first=m_panels->items.first();
-        changePanel(0,first.viewX,first.viewY,axes);
+    if (!m_panels)
+        return;
+    axes &= Qt::Horizontal | Qt::Vertical;
+    if (m_panels->linked != axes)
+        clearViewHistory();
+    m_panels->linked = axes;
+    if (crosshair())
+        updateInteractionOverlay();
+    if (!m_initialFitAxes && axes) {
+        const auto& first = m_panels->items.first();
+        changePanel(0, first.viewX, first.viewY, axes);
     }
 }
 
@@ -1116,7 +1405,7 @@ void LineChart::fitPanels(int index,Qt::Orientations axes) {
             else if ((index<0 || index==i) && item.hasData) item.viewY=item.fitY;
         }
     }
-    m_initialFit=false;
+    m_initialFitAxes = {};
     layoutPanels();
     update(); updateOverlay(); emit viewRangeChanged();
 }
@@ -1127,8 +1416,8 @@ bool LineChart::setPanelRange(int i,Range x,Range y) {
 
 bool LineChart::changePanel(int i,Range x,Range y,Qt::Orientations axes,
                             std::optional<QPointF> pixel,QPointF value) {
-    if (!m_panels || !m_panels->contains(i) || !valid(x) || !valid(y)) return false;
-    m_initialFit=false;
+    if (!m_panels || !m_panels->contains(i) || !validView(x,y)) return false;
+    m_initialFitAxes = {};
     auto& item=m_panels->items[i];
     // 固定量程可逐通道重复设置。仍初始化并同步联动轴，只省去未变化的布局和重绘。
     bool changed=pixel.has_value() || m_panels->layoutSize!=size();
@@ -1179,120 +1468,294 @@ Qt::Orientations LineChart::panelAxes(QPointF pos,Qt::KeyboardModifiers mods,int
     return {};
 }
 
+bool LineChart::event(QEvent* e) {
+    if (m_interaction) {
+        switch (e->type()) {
+            case QEvent::Hide:
+            case QEvent::WindowDeactivate:
+            case QEvent::FocusOut:
+            case QEvent::UngrabMouse:
+                cancelBoxZoom();
+                if (m_panning || m_dragCursor >= 0 || (m_panels && (m_panels->drag >= 0 || m_panels->divider)))
+                    unsetCursor();
+                if (m_panning || (m_panels && m_panels->drag >= 0))
+                    finishViewGesture();
+                m_panning    = false;
+                m_dragCursor = -1;
+                if (m_panels) {
+                    m_panels->drag    = -1;
+                    m_panels->divider = 0;
+                }
+                setCrosshair({});
+                break;
+            case QEvent::ShortcutOverride:
+                if ((m_interaction->box) &&
+                    static_cast<QKeyEvent*>(e)->key() == Qt::Key_Escape) {
+                    e->accept();
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    return Coordinate2D::event(e);
+}
+
 void LineChart::mousePressEvent(QMouseEvent* e) {
+    if (m_interaction->box) {
+        e->accept();
+        return;
+    }
+    if (isCrosshairEnabled())
+        setCrosshair({});
     if (m_panels) {
         int i;
-        if (e->button()==Qt::LeftButton) {
-            m_panels->divider=m_panels->dividerAt(e->position());
-            if (m_panels->divider) { e->accept(); return; }
+        if (e->button() == Qt::LeftButton) {
+            m_panels->divider = m_panels->dividerAt(e->position());
+            if (m_panels->divider) {
+                e->accept();
+                return;
+            }
         }
-        const auto axes=panelAxes(e->position(),e->modifiers(),i);
-        if (!axes) return;
-        if (e->button()==Qt::RightButton) fitPanels(i,axes);
-        else if (e->button()==Qt::LeftButton) {
-            m_panels->drag=i;
-            m_pressData=*mapToPanel(i,e->position());
-            m_dragAxes=axes;
+        const auto axes = panelAxes(e->position(), e->modifiers(), i);
+        if (!axes)
+            return;
+        setFocus(Qt::MouseFocusReason);
+        if (e->button() == Qt::RightButton) {
+            beginViewGesture();
+            fitPanels(i, axes);
+            finishViewGesture();
+        } else if (e->button() == Qt::LeftButton) {
+            if (beginBoxZoom(e)) {
+                e->accept();
+                return;
+            }
+            beginViewGesture();
+            m_panels->drag = i;
+            m_pressData    = *mapToPanel(i, e->position());
+            m_dragAxes     = axes;
             QWidget::setCursor(Qt::ClosedHandCursor);
         }
-        e->accept(); return;
+        e->accept();
+        return;
     }
-    if (!plotRect().contains(e->position())) { Coordinate2D::mousePressEvent(e); return; }
+    if (!plotRect().contains(e->position())) {
+        Coordinate2D::mousePressEvent(e);
+        return;
+    }
     setFocus(Qt::MouseFocusReason);
-    m_hoverPosition=e->position(); m_hover.reset(); updateOverlay();
+    m_hoverPosition = e->position();
+    m_hover.reset();
+    updateOverlay();
     if (m_cursorsEnabled && e->modifiers().testFlag(Qt::AltModifier) &&
-        (e->button()==Qt::LeftButton || e->button()==Qt::RightButton)) {
-        m_dragCursor=e->button()==Qt::LeftButton?0:1; moveCursor(m_dragCursor,e->position()); e->accept(); return;
+        (e->button() == Qt::LeftButton || e->button() == Qt::RightButton)) {
+        m_dragCursor = e->button() == Qt::LeftButton ? 0 : 1;
+        moveCursor(m_dragCursor, e->position());
+        e->accept();
+        return;
     }
-    if (e->button()==Qt::LeftButton) {
-        m_panning=true; m_pressData=mapToChart(e->position()).value();
-        m_dragAxes=axesFor(e->modifiers()); QWidget::setCursor(Qt::ClosedHandCursor); e->accept(); return;
+    if (beginBoxZoom(e)) {
+        e->accept();
+        return;
+    }
+    if (e->button() == Qt::LeftButton) {
+        beginViewGesture();
+        m_panning   = true;
+        m_pressData = mapToChart(e->position()).value();
+        m_dragAxes  = axesFor(e->modifiers());
+        QWidget::setCursor(Qt::ClosedHandCursor);
+        e->accept();
+        return;
     }
     Coordinate2D::mousePressEvent(e);
 }
 void LineChart::mouseMoveEvent(QMouseEvent* e) {
+    if (m_interaction->box) {
+        if (!e->buttons().testFlag(Qt::LeftButton))
+            cancelBoxZoom();
+        else {
+            m_interaction->box->end = e->position();
+            updateInteractionOverlay();
+        }
+        e->accept();
+        return;
+    }
+    if (!m_panning && m_dragCursor < 0 && (!m_panels || (m_panels->drag < 0 && !m_panels->divider)))
+        updateCrosshair(e->position());
     if (m_panels) {
         if (m_panels->divider) {
             m_panels->moveDivider(e->position());
             layoutPanels();
-            update(); updateOverlay();
+            update();
+            updateOverlay();
             return;
         }
-        const int i=m_panels->drag;
-        if (i>=0) {
-            const auto& item=m_panels->items.at(i);
-            changePanel(i,item.viewX,item.viewY,m_dragAxes,e->position(),m_pressData);
+        const int i = m_panels->drag;
+        if (i >= 0) {
+            const auto& item = m_panels->items.at(i);
+            changePanel(i, item.viewX, item.viewY, m_dragAxes, e->position(), m_pressData);
         } else {
-            const int divider=m_panels->dividerAt(e->position());
-            if (divider) QWidget::setCursor(divider>0?Qt::SplitHCursor:Qt::SplitVCursor);
-            else unsetCursor();
-            if (!m_hoverEnabled) return;
-            const auto value=mapToPanel(panelAt(e->position()),e->position());
-            setTimeCursor(value?std::optional<double>(value->x()):std::nullopt);
+            const int divider = m_panels->dividerAt(e->position());
+            if (divider)
+                QWidget::setCursor(divider > 0 ? Qt::SplitHCursor : Qt::SplitVCursor);
+            else
+                unsetCursor();
+            if (!m_hoverEnabled || isCrosshairEnabled())
+                return;
+            const auto value = mapToPanel(panelAt(e->position()), e->position());
+            setTimeCursor(value ? std::optional<double>(value->x()) : std::nullopt);
         }
         return;
     }
-    m_hoverPosition=e->position();
-    if (m_dragCursor>=0) { moveCursor(m_dragCursor,e->position()); e->accept(); return; }
+    m_hoverPosition = e->position();
+    if (m_dragCursor >= 0) {
+        moveCursor(m_dragCursor, e->position());
+        e->accept();
+        return;
+    }
     if (m_panning) {
-        setViewRangeAt(m_x,m_y,e->position(),m_pressData,m_dragAxes);
-        e->accept(); return;
+        setViewRangeAt(m_x, m_y, e->position(), m_pressData, m_dragAxes);
+        e->accept();
+        return;
     }
     // 读数框锚定采样点。保留最新鼠标位置供换帧重新命中，读数变化时才重绘。
-    const auto hit=m_hoverEnabled?sampleAt(*m_hoverPosition):std::nullopt;
-    if (hit.has_value()!=m_hover.has_value() ||
-        (hit && (hit->seriesId!=m_hover->seriesId || hit->index!=m_hover->index ||
-                 hit->x!=m_hover->x || hit->y!=m_hover->y))) {
-        m_hover=hit;
+    const auto hit = m_hoverEnabled ? sampleAt(*m_hoverPosition) : std::nullopt;
+    if (hit.has_value() != m_hover.has_value() ||
+        (hit && (hit->seriesId != m_hover->seriesId || hit->index != m_hover->index || hit->x != m_hover->x ||
+                 hit->y != m_hover->y))) {
+        m_hover = hit;
         m_overlay->updateHover();
     }
     Coordinate2D::mouseMoveEvent(e);
 }
 void LineChart::mouseReleaseEvent(QMouseEvent* e) {
-    if (m_panels) {
-        m_panels->drag=-1; m_panels->divider=0;
-        unsetCursor(); e->accept(); return;
+    if (m_interaction->box) {
+        if (e->button() == Qt::LeftButton)
+            finishBoxZoom(e->position());
+        e->accept();
+        return;
     }
-    if (m_panning || m_dragCursor>=0) { m_panning=false; m_dragCursor=-1; unsetCursor(); e->accept(); return; }
+    if (m_panning || (m_panels && m_panels->drag >= 0))
+        finishViewGesture();
+    if (m_panels) {
+        m_panels->drag    = -1;
+        m_panels->divider = 0;
+        unsetCursor();
+        e->accept();
+        return;
+    }
+    if (m_panning || m_dragCursor >= 0) {
+        m_panning    = false;
+        m_dragCursor = -1;
+        unsetCursor();
+        e->accept();
+        return;
+    }
     Coordinate2D::mouseReleaseEvent(e);
 }
 void LineChart::mouseDoubleClickEvent(QMouseEvent* e) {
     if (m_panels) {
-        int i=panelAt(e->position());
-        if (i>=0 && e->button()==Qt::LeftButton) maximizePanel(m_panels->maximized<0?i:-1);
+        int i = panelAt(e->position());
+        if (i >= 0 && e->button() == Qt::LeftButton)
+            maximizePanel(m_panels->maximized < 0 ? i : -1);
         return;
     }
-    if (e->button()==Qt::LeftButton && plotRect().contains(e->position())) { m_panning=false; fitToData(); e->accept(); return; }
+    if (e->button() == Qt::LeftButton && plotRect().contains(e->position())) {
+        m_panning = false;
+        resetView();
+        e->accept();
+        return;
+    }
     Coordinate2D::mouseDoubleClickEvent(e);
 }
 void LineChart::wheelEvent(QWheelEvent* e) {
-    int i=-1;
-    const auto axes=m_panels?panelAxes(e->position(),e->modifiers(),i):axesFor(e->modifiers());
-    if (m_panels?i<0:!plotRect().contains(e->position())) { e->ignore(); return; }
-    const auto anchor=m_panels?mapToPanel(i,e->position()):mapToChart(e->position());
-    if (!anchor) return;
-    const double steps=e->angleDelta().y()!=0 ? e->angleDelta().y()/120.0 : e->pixelDelta().y()/40.0;
-    const double factor=std::pow(1.2,-std::clamp(steps,-20.0,20.0));
-    auto scale=[&](Range r,double a) { return Range{a+(r.min-a)*factor,a+(r.max-a)*factor}; };
-    if (m_panels) {
-        const auto& item=m_panels->items.at(i);
-        changePanel(i,scale(item.viewX,anchor->x()),scale(item.viewY,anchor->y()),axes,e->position(),*anchor);
-        e->accept(); return;
+    if (m_interaction->box || m_panning || (m_panels && m_panels->drag >= 0)) {
+        e->accept();
+        return;
     }
-    setViewRangeAt(axes.testFlag(Qt::Horizontal)?scale(m_x,anchor->x()):m_x,
-                   axes.testFlag(Qt::Vertical)?scale(m_y,anchor->y()):m_y,e->position(),*anchor,axes);
+    int        i    = -1;
+    const auto axes = m_panels ? panelAxes(e->position(), e->modifiers(), i) : axesFor(e->modifiers());
+    if (m_panels ? i < 0 : !plotRect().contains(e->position())) {
+        e->ignore();
+        return;
+    }
+    const auto anchor = m_panels ? mapToPanel(i, e->position()) : mapToChart(e->position());
+    if (!anchor)
+        return;
+    const double steps = e->angleDelta().y() != 0 ? e->angleDelta().y() / 120.0 : e->pixelDelta().y() / 40.0;
+    if (!steps || !axes) {
+        e->ignore();
+        return;
+    }
+    beginViewGesture();
+    const double factor = std::pow(1.2, -std::clamp(steps, -20.0, 20.0));
+    const auto   scaleX = [&](Range r) {
+        return axes.testFlag(Qt::Horizontal) ? detail::scaled(r, m_xAxis, anchor->x(), factor) : r;
+    };
+    const auto scaleY = [&](Range r) {
+        return axes.testFlag(Qt::Vertical) ? detail::scaled(r, m_yAxis, anchor->y(), factor) : r;
+    };
+    if (m_panels) {
+        const auto& item = m_panels->items.at(i);
+        changePanel(i, scaleX(item.viewX), scaleY(item.viewY), axes, e->position(), *anchor);
+        finishViewGesture();
+        e->accept();
+        return;
+    }
+    setViewRangeAt(scaleX(m_x), scaleY(m_y), e->position(), *anchor, axes);
+    finishViewGesture();
     e->accept();
 }
-void LineChart::leaveEvent(QEvent* e) { if (m_panels && m_hoverEnabled) setTimeCursor({}); m_hoverPosition.reset(); m_hover.reset(); updateOverlay(); Coordinate2D::leaveEvent(e); }
+void LineChart::leaveEvent(QEvent* e) {
+    setCrosshair({});
+    if (m_panels && m_hoverEnabled)
+        setTimeCursor({});
+    m_hoverPosition.reset();
+    m_hover.reset();
+    updateOverlay();
+    Coordinate2D::leaveEvent(e);
+}
 void LineChart::keyPressEvent(QKeyEvent* e) {
-    if (e->key()==Qt::Key_Home) { fitToData(); e->accept(); return; }
-    if (e->key()==Qt::Key_Escape) { m_panning=false; m_dragCursor=-1; unsetCursor(); clearCursors(); e->accept(); return; }
+    if (e->matches(QKeySequence::Undo) && undoView()) {
+        e->accept();
+        return;
+    }
+    if ((e->matches(QKeySequence::Redo) || e->keyCombination() == (Qt::CTRL | Qt::SHIFT | Qt::Key_Z)) && redoView()) {
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Home) {
+        resetView();
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Escape) {
+        if (m_interaction->box)
+            cancelBoxZoom();
+        else {
+            if (m_panning || (m_panels && m_panels->drag >= 0))
+                finishViewGesture();
+            m_panning = false;
+            if (m_panels) {
+                m_panels->drag    = -1;
+                m_panels->divider = 0;
+            }
+            m_dragCursor = -1;
+            unsetCursor();
+            clearCursors();
+        }
+        e->accept();
+        return;
+    }
     Coordinate2D::keyPressEvent(e);
 }
 void LineChart::resizeEvent(QResizeEvent* e) {
+    cancelBoxZoom();
     Coordinate2D::resizeEvent(e);
     updateTicks();
-    if (m_overlay) m_overlay->setGeometry(rect());
+    if (m_overlay)
+        m_overlay->setGeometry(rect());
 }
 
 void LineChart::initializeGLObjects() {
@@ -1386,6 +1849,7 @@ bool LineChart::uploadSeries() {
         return true;
     auto&         g      = *m_gpu;
     constexpr int scalar = int(sizeof(double));
+    const bool    logX = detail::logarithmic(m_xAxis), logY = detail::logarithmic(m_yAxis);
     if (!m_data->repack) {
         for (qsizetype i = 0; i < m_series.size(); ++i) {
             if (m_data->streams.at(i).pending && m_series.at(i).y.size() >= g.regions.at(i).stride) {
@@ -1408,7 +1872,7 @@ bool LineChart::uploadSeries() {
                     capacity = std::max(capacity, stream.reserve);
                 const int stride = int(capacity) + (seam && capacity > 0 ? 1 : 0);
                 g.regions[i]     = {int(bytes), stride};
-                bytes += qint64(stride) * scalar * (s.x.isEmpty() ? 1 : 2);
+                bytes += qint64(stride) * scalar * (s.x.isEmpty() && !logX ? 1 : 2);
                 if (bytes > INT_MAX)
                     return qint64(-1);
             }
@@ -1432,7 +1896,8 @@ bool LineChart::uploadSeries() {
             mapped = static_cast<char*>(
                 g.buffer.mapRange(0, int(bytes), QOpenGLBuffer::RangeWrite | QOpenGLBuffer::RangeInvalidateBuffer));
     }
-    quint64 uploaded = 0;
+    quint64         uploaded = 0;
+    QVector<double> transformed;
     for (qsizetype i = 0; i < m_series.size(); ++i) {
         const auto& s      = m_series.at(i);
         const auto& stream = m_data->streams.at(i);
@@ -1444,16 +1909,30 @@ bool LineChart::uploadSeries() {
         // 合并绘制前的多次追加。最终留下的数据最多只跨越一次物理边界。
         const auto start = length == n ? 0 : stream.physical(n - length, n);
         const auto first = std::min(length, n - start);
-        const auto write = [&](const QVector<double>& values, int base) {
+        const auto write = [&](const QVector<double>& values, int base, bool logarithmic) {
             const auto copy = [&](qsizetype offset, qsizetype from, qsizetype count) {
                 if (!count)
                     return;
                 const int bytes       = int(count) * scalar;
                 const int destination = base + int(offset) * scalar;
-                if (mapped)
-                    std::memcpy(mapped + destination, values.constData() + from, bytes);
+                // GL 4.1 的对数内建函数不支持 double。只在上传新数据时变换，保留 CPU 原始值。
+                const double* source = values.isEmpty() ? nullptr : values.constData() + from;
+                if (logarithmic) {
+                    if (!mapped)
+                        transformed.resize(count);
+                    auto* target = mapped ? reinterpret_cast<double*>(mapped + destination) : transformed.data();
+                    for (qsizetype j = 0; j < count; ++j) {
+                        const auto physical = from + j;
+                        const auto logical =
+                            physical >= stream.head ? physical - stream.head : physical + n - stream.head;
+                        target[j] = std::log10(source ? source[j] : stream.xAt(s, logical));
+                    }
+                    if (!mapped)
+                        g.buffer.write(destination, target, bytes);
+                } else if (mapped)
+                    std::memcpy(mapped + destination, source, bytes);
                 else
-                    g.buffer.write(destination, values.constData() + from, bytes);
+                    g.buffer.write(destination, source, bytes);
                 uploaded += bytes;
             };
             copy(start, start, first);
@@ -1461,9 +1940,9 @@ bool LineChart::uploadSeries() {
             if (stream.head && (!start || length > first))
                 copy(n, 0, 1);
         };
-        write(s.y, region.offset);
-        if (!s.x.isEmpty())
-            write(s.x, region.offset + region.stride * scalar);
+        write(s.y, region.offset, logY);
+        if (!s.x.isEmpty() || logX)
+            write(s.x, region.offset + region.stride * scalar, logX);
     }
     if (mapped && !g.buffer.unmap())
         return false;
@@ -1507,8 +1986,10 @@ void LineChart::paintGLObjects() {
         const int bottom=int(std::ceil((height()-plot.bottom())*dpr)), top=int(std::floor((height()-plot.top())*dpr));
         glEnable(GL_SCISSOR_TEST); glScissor(left,bottom,std::max(0,right-left),std::max(0,top-bottom));
         g.program.setUniformValue("viewProjection",projection);
-        g.gl.glUniform2d(g.origin, x.min, y.min);
-        const double dx = x.max - x.min, dy = y.max - y.min;
+        const auto sx=detail::projected(x,m_xAxis),sy=detail::projected(y,m_yAxis);
+        const bool logX=detail::logarithmic(m_xAxis);
+        g.gl.glUniform2d(g.origin, sx.min, sy.min);
+        const double dx = sx.max - sx.min, dy = sy.max - sy.min;
         // 常规范围只在 CPU 求一次倒数。极窄的范围保留逐点除法，避免倒数溢出。
         const bool regular = std::min(dx, dy) >= std::numeric_limits<double>::min();
         g.gl.glUniform4d(g.span, dx, dy, regular ? 1.0 / dx : 0.0, regular ? 1.0 / dy : 0.0);
@@ -1523,13 +2004,13 @@ void LineChart::paintGLObjects() {
             const auto& s = m_series.at(i);
             if (!isDrawable(s) || s.y.isEmpty()) continue;
             const auto& stream=m_data->streams.at(i);
-            const auto visible = detail::visibleSpan(s.y.size(), x.min - padding, x.max + padding,
+            const auto visible = detail::visibleSpan(s.y.size(), detail::inverse(sx.min-padding,m_xAxis),detail::inverse(sx.max+padding,m_xAxis),
                                              [&](qsizetype index) { return stream.xAt(s, index); });
             if (!visible.second) continue;
             const auto region=g.regions.at(i);
             const size_t yOffset = region.offset;
             g.gl.glVertexAttribLPointer(0, 1, GL_DOUBLE, sizeof(double), reinterpret_cast<void*>(yOffset));
-            if (s.x.isEmpty()) {
+            if (s.x.isEmpty() && !logX) {
                 glDisableVertexAttribArray(1);
                 g.gl.glUniform2d(g.uniformX, s.xStart, s.xStep);
             } else {
@@ -1548,7 +2029,7 @@ void LineChart::paintGLObjects() {
                 if (g.sampling.empty())
                     g.sampling.resize(size_t(m_series.size()));
                 const detail::PixelExtrema::View key{
-                    x.min, x.max, plot.left() * dpr, pixels, visible.first, visible.second};
+                    sx.min, sx.max, plot.left() * dpr, pixels, visible.first, visible.second,logX};
                 if (g.drawSampled(i, s, stream, key, stats))
                     continue;
             }

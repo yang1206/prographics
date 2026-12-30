@@ -15,6 +15,7 @@ protected:
     }
 };
 QVector<ProGraphics::LineChart::Series> makeLineDemoSeries(bool irregular, double phase);
+QWidget* createLineLinkDemo(QWidget* parent=nullptr);
 QWidget* createLineChartDemo();
 QWidget* createLineChartDemo(quint32 randomSeed);
 void startLineChartAcceptance(QWidget* demo, const QString& reportPath);

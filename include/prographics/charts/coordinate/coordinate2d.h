@@ -468,6 +468,14 @@ namespace ProGraphics {
     virtual bool canStartSelectionAt(const QPointF& widgetPosition) const;
     /// 自定义数据量程或投影更新后重投影已提交的选区。
     void refreshSelectionProjection();
+    void refreshSelectionProjection(bool force);
+    // 自定义非线性轴时，拾取和选区共用正反投影。保留原静态线性工具。
+    virtual QPointF dataToPlotPoint(const QPointF& p, const QRectF& plot, const QRectF& bounds) const {
+        return toWidget(p, plot, bounds);
+    }
+    virtual QPointF plotToDataPoint(const QPointF& p, const QRectF& plot, const QRectF& bounds) const {
+        return toData(p, plot, bounds);
+    }
 
     bool event(QEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;

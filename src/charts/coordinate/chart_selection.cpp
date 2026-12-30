@@ -200,7 +200,7 @@ namespace ProGraphics {
     const auto plot = plotRect();
     const auto data = chartDataRect();
     if (!plot.isValid() || !isFiniteRect(data) || !isFinite(widgetPosition)) return {};
-    const auto point = toData(widgetPosition, plot, data);
+    const auto point = plotToDataPoint(widgetPosition, plot, data);
     if (!isFinite(point)) return {};
     return point;
   }
@@ -209,7 +209,7 @@ namespace ProGraphics {
     const auto plot = plotRect();
     const auto data = chartDataRect();
     if (!plot.isValid() || !isFiniteRect(data) || !isFinite(chartPosition)) return {};
-    const auto point = toWidget(chartPosition, plot, data);
+    const auto point = dataToPlotPoint(chartPosition, plot, data);
     if (!isFinite(point)) return {};
     return point;
   }
@@ -271,8 +271,8 @@ namespace ProGraphics {
     if (m_selectionMode == SelectionMode::Rectangle) {
       const QRectF drag(m_selectionPoints.first(), m_selectionPoints.last());
       if (std::abs(drag.width()) < minDragPixels || std::abs(drag.height()) < minDragPixels) return {};
-      const QRectF bounds(toData(m_selectionPoints.first(), plot, data),
-                          toData(m_selectionPoints.last(), plot, data));
+      const QRectF bounds(plotToDataPoint(m_selectionPoints.first(), plot, data),
+                          plotToDataPoint(m_selectionPoints.last(), plot, data));
       if (!bounds.normalized().isValid()) return {};
       return bounds.normalized();
     }
@@ -280,13 +280,16 @@ namespace ProGraphics {
     auto points = m_selectionPoints;
     if (points.last() == points.first()) points.removeLast();
     if (points.size() < 3 || lassoArea(points) < minLassoArea) return {};
-    for (auto& point : points) point = toData(point, plot, data);
+    for (auto& point : points) point = plotToDataPoint(point, plot, data);
     return points;
   }
 
-  void Coordinate2D::refreshSelectionProjection() {
+  void Coordinate2D::refreshSelectionProjection() { refreshSelectionProjection(false); }
+
+  void Coordinate2D::refreshSelectionProjection(bool force) {
     if (!m_selectionOverlay) return;
     const auto plot = plotRect();
+    if (force) m_selectionOverlay->invalidateProjection();
     const bool layoutChanged = m_selectionOverlay->setPlotRect(plot.intersected(QRectF(rect())));
 
     QPainterPath path;
@@ -294,13 +297,13 @@ namespace ProGraphics {
     if (m_selection && plot.isValid() && isFiniteRect(data)) {
       if (!m_selectionOverlay->updateProjection(plot, data) && !layoutChanged) return;
       if (const auto* bounds = std::get_if<QRectF>(&*m_selection)) {
-        const QRectF projected(toWidget(bounds->topLeft(), plot, data),
-                               toWidget(bounds->bottomRight(), plot, data));
+        const QRectF projected(dataToPlotPoint(bounds->topLeft(), plot, data),
+                               dataToPlotPoint(bounds->bottomRight(), plot, data));
         if (isFinite(projected.topLeft()) && isFinite(projected.bottomRight()))
           path.addRect(projected.normalized());
       } else {
         auto points = std::get<QPolygonF>(*m_selection);
-        for (auto& point : points) point = toWidget(point, plot, data);
+        for (auto& point : points) point = dataToPlotPoint(point, plot, data);
         if (std::all_of(points.cbegin(), points.cend(), isFinite)) path = lassoPath(points);
       }
     }

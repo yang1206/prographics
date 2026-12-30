@@ -38,6 +38,7 @@ Qt 容器共享采样数组。提交时校验数据并计算极值，下一次�
 - 默认联动 X。传入 `{}` 独立操作，传入 `Qt::Horizontal | Qt::Vertical` 联动两轴。启用联动时以第一个子图的范围对齐。调用 `fitToData()` 按联动轴取全体范围，独立轴各自适配。后续换帧保留视图，采样率或长度改变时按需重新适配。
 - 用 `setPanelRange(i, x, y)` 指定量程，联动轴会传播到其他子图。独立操作时也可为每区设置相同量程。多图读取 `panelRange(i)`，left/right 为 X 最小和最大值，top/bottom 为 Y 最小和最大值。单图的 setViewRange、xRange、yRange、图例和双游标接口用于叠加模式。
 - 在图内滚轮缩放、左拖平移，Shift 限 X，Ctrl 限 Y。轴旁操作只影响相应轴。右键适配，双击放大或还原，也可用 `maximizePanel(i)` 和 `maximizePanel(-1)`。拖动行列交界调整比例，或调用 `setPanelWeights({1,1,1,1},{2,1})`。
+- 开启 `setBoxZoomEnabled(true)` 可在子图内框选放大，`undoView()` 和 `redoView()` 一并恢复涉及的子图范围。开启 `setCrosshairEnabled(true)` 后十字光标按 `linkedAxes()` 传播。不同控件之间可指定代表子图建立[跨图联动](line-interaction.md)。
 - 默认悬停按同一 X 值显示时间游标，无触发线。外部控制时先 `setHoverEnabled(false)`，再 `setTimeCursor(x)`，传 `std::nullopt` 清除。
 - A/B 测量在应用层保存通道号和采样索引。鼠标位置使用逻辑像素，`panelAt(pos)` 未命中返回 -1。用 `mapToPanel(i,pos)` 取数据坐标，等间隔数据以 (x − xStart) / xStep 四舍五入后检查下标。也可用 `sampleAt(pos,radius)` 命中附近的原始点。用 `mapFromPanel(i,point)` 重投影标记，按 `panelPlotRect(i)` 裁剪。隐藏子图映射返回空。
 

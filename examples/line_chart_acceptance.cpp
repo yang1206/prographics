@@ -15,6 +15,7 @@
 #include <QOpenGLFunctions_4_1_Core>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QScreen>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QSysInfo>
 #include <QTimer>
@@ -497,7 +498,46 @@ private:
             check(zoom.visibleSamples > 0 && zoom.drawnSamples == zoom.visibleSamples && zoom.indexUploadBytes == 0,
                   "zooming into the dense demo restores full detail");
         }
+        linkChecks();
         finish();
+    }
+    void linkChecks() {
+        auto* open = window->findChild<QPushButton*>("lineLinkDemo");
+        if (open)
+            open->click();
+        QApplication::processEvents();
+        auto* demo = window->findChild<QWidget*>("lineLinkWindow");
+        auto* a    = demo ? demo->findChild<Chart*>("voltageChart") : nullptr;
+        auto* b    = demo ? demo->findChild<Chart*>("currentChart") : nullptr;
+        check(a && b && a->isValid() && b->isValid(), "linked measurement demo opens two native charts");
+        if (!a || !b)
+            return;
+        demo->grab().save(reportPath + ".linked.png");
+        const auto frame         = a->grab().toImage();
+        const auto markerVisible = [&](int index, const QColor& color) {
+            const auto sample = a->cursor(index);
+            if (!sample)
+                return false;
+            const auto pos = a->mapFromChart({sample->x, sample->y});
+            // 在圆点下半部取样，避免只剩一段同色虚线时误判为可见。
+            return pos && coloredAt(frame, *pos + QPointF(1, 2), color, 0);
+        };
+        check(a->theme() && markerVisible(0, a->theme()->cursorA) && markerVisible(1, a->theme()->cursorB),
+              "measurement panel leaves both cursor markers visible");
+        const auto measurement = a->cursorMeasurement();
+        check(measurement && measurement->frequencyHz && near(*measurement->frequencyHz, 2000),
+              "a half millisecond interval reads 2000 Hz");
+        const auto y    = b->yRange();
+        const auto from = a->mapFromChart({1, -2}).value(), to = a->mapFromChart({3, 2}).value();
+        mouse(a, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        mouse(a, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        mouse(a, QEvent::MouseButtonRelease, to, Qt::LeftButton, {});
+        check(near(b->xRange().min, 1000) && near(b->xRange().max, 3000) && b->yRange() == y && !b->canUndoView() &&
+                  a->undoView() && near(b->xRange().max, 5000),
+              "linked box zoom converts milliseconds to microseconds and preserves amplitude");
+        mouse(b, QEvent::MouseMove, b->mapFromChart({1500, 0}).value(), Qt::NoButton, {});
+        check(a->crosshair() && near(a->crosshair()->position.x(), 1.5), "crosshair maps the same physical time");
+        demo->close();
     }
     void interact() {
         const double now=clock.nsecsElapsed()/1e6;
