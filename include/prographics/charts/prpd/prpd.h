@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "prographics/charts/coordinate/coordinate2d.h"
+#include "prographics/charts/detail/amplitude_range.h"
 #include "prographics/charts/offline_data.h"
 #include "prographics/charts/count_color_legend.h"
 #include "prographics/prographics_export.h"
@@ -55,6 +56,11 @@ namespace ProGraphics {
 
         ~PRPDChart() override;
 
+        /// 默认关闭。按逻辑像素为轴标、图例留白，将绘图区宽高比限制在 1 到 2.5。
+        /// 仅影响布局，实时和静态模式共用。关闭后按当前 DisplayMode 和边距显示。
+        void setAdaptiveLayoutEnabled(bool enabled);
+        bool isAdaptiveLayoutEnabled() const { return m_adaptiveLayout; }
+
         // 快照在后台 prepare；以下提交和查询均在图表所属线程调用。
         bool setStaticHistogram(PRPDHistogramSnapshot::Ptr snapshot);
         void clearStaticHistogram(); ///< 清空静态数据并保留静态模式、坐标及实时缓存
@@ -63,7 +69,7 @@ namespace ProGraphics {
         PRPDHistogramSnapshot::Ptr staticHistogram() const { return m_staticHistogram; }
         std::optional<HistogramCell> histogramCellAt(const QPointF& widgetPosition) const;
         void setStaticPointSize(float pixels); ///< 默认与实时 PRPD 相同，按 OpenGL 绘制像素设置
-        float staticPointSize() const { return m_staticPointSize; }
+        float staticPointSize() const { return m_staticPointSize.value_or(defaultPointSize()); }
         void setStaticTooltipEnabled(bool enabled); ///< 默认开启；关闭时立即收起悬浮提示
         bool isStaticTooltipEnabled() const { return m_staticTooltipEnabled; }
         void setStaticColorLegendEnabled(bool enabled); ///< 默认开启；替换、清空及切换模式保留设置
@@ -100,7 +106,7 @@ namespace ProGraphics {
         /**
          * @brief 获取当前量程模式
          */
-        RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_rangeMode; }
+        RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_range.mode(); }
 
         /**
          * @brief 获取当前显示范围
@@ -233,9 +239,8 @@ namespace ProGraphics {
             clearFrequencyTable();
 
             m_rangeWindow.clear();
-            m_dynamicRange.reset();
+            m_range.reset();
             applyCurrentRange(true);
-            update();
         }
 
         /**
@@ -293,6 +298,10 @@ namespace ProGraphics {
         void amplitudeReferenceLineDragEnded(int index, float amplitudeDbm);
 
     protected:
+        QRectF layoutPlotRect() override;
+        void layoutGrid(Grid::Config& grid) const override;
+        void collectCoordinateText(QPainter& painter, QVector<TextRenderer::ScreenLabel>& labels) override;
+        bool event(QEvent* event) override;
         QRectF chartDataRect() const override;
         bool canStartSelectionAt(const QPointF& widgetPosition) const override;
 
@@ -331,6 +340,10 @@ namespace ProGraphics {
 
         // ==================== 成员变量 ====================
 
+        bool m_adaptiveLayout = false;
+        QVector<TextRenderer::ScreenLabel> m_layoutLabels;
+        QVector<AxisTicks::Tick> layoutTicks(char axis, bool withText) const;
+
         CycleBuffer m_cycleBuffer;
         ChartDataMode m_dataMode = ChartDataMode::Realtime;
         PRPDHistogramSnapshot::Ptr m_staticHistogram;
@@ -342,7 +355,9 @@ namespace ProGraphics {
         bool m_realtimeMouseTracking = false;
         bool m_staticTooltipEnabled = true;
         bool m_staticColorLegendEnabled = true;
-        float m_staticPointSize = PRPDConstants::POINT_SIZE;
+        std::optional<float> m_staticPointSize;
+        float m_layoutPointSize = PRPDConstants::POINT_SIZE;
+        float defaultPointSize() const { return m_adaptiveLayout ? m_layoutPointSize : PRPDConstants::POINT_SIZE; }
         QVector2D m_staticPointSizeRange{1.0f, 1.0f};
         CountColorLegend* m_staticLegend = nullptr;
         QLabel* m_staticEmptyLabel = nullptr;
@@ -354,8 +369,6 @@ namespace ProGraphics {
         bool m_refreshAllCounts = true;
         std::array<int, PRPDConstants::MAX_CYCLES + 1> m_frequencyCounts{};
         int m_maxFrequency = 0;
-        float m_frequencyMin = -75.0f;
-        float m_frequencyMax = -30.0f;
         bool m_frequencyTableDirty = false;
 
         std::array<float, PRPDConstants::AMPLITUDE_BINS> m_binPositions{};
@@ -367,21 +380,11 @@ namespace ProGraphics {
         std::vector<AmplitudeLine>              m_amplitudeLineSpecs;
         std::vector<std::unique_ptr<Line2D>> m_amplitudeLineDrawers;
 
-        float m_amplitudeMin = -75.0f;
-        float m_amplitudeMax = -30.0f;
-        float m_displayMin = -75.0f;
-        float m_displayMax = -30.0f;
         float m_phaseMin = PRPDConstants::PHASE_MIN;
         float m_phaseMax = PRPDConstants::PHASE_MAX;
         int m_phasePoints = PRPDConstants::PHASE_POINTS;
 
-        DynamicRange m_dynamicRange{-75.0f, -30.0f, DynamicRange::DynamicRangeConfig()};
-
-        RangeMode m_rangeMode = RangeMode::Fixed;
-        float m_fixedMin = -75.0f;
-        float m_fixedMax = -30.0f;
-        float m_configuredMin = -75.0f;
-        float m_configuredMax = -30.0f;
+        detail::AmplitudeRange<RangeMode> m_range;
 
         bool m_paused = false;      ///< 是否暂停数据更新
         bool m_acceptData = true;  ///< 是否接受新数据
@@ -393,8 +396,6 @@ namespace ProGraphics {
         float m_dragPickTolerancePx    = 10.0f;
 
         // ==================== 私有方法 ====================
-
-        void queryDisplayedAmplitudeRange(float &displayMin, float &displayMax) const;
 
         void paintStaticHistogram();
         float staticPointSizeInDevicePixels() const;
@@ -429,13 +430,7 @@ namespace ProGraphics {
 
         void restoreRangeWindow();
 
-        void forceUpdateRange();
-
-        void updateRangeFromWindow();
-
         void applyCurrentRange(bool forceTicks = false);
-
-        void updateAxisTicks(float min, float max);
 
         void syncAmplitudeLineDrawers();
 

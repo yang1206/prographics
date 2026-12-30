@@ -451,6 +451,11 @@ namespace ProGraphics {
     void selectionCleared();
 
   protected:
+    /// 返回逻辑像素绘图区。空矩形沿用 displayMode 和世界坐标边距。
+    virtual QRectF layoutPlotRect() { return {}; }
+    virtual void layoutGrid(Grid::Config&) const {}
+    void refreshPlotLayout();
+
     /// 派生图表可按字体和逻辑像素安排坐标文字；默认沿用现有世界坐标布局。
     virtual void updateCoordinateLayout() {}
     virtual void collectCoordinateText(QPainter& painter,QVector<TextRenderer::ScreenLabel>& labels);
@@ -512,7 +517,8 @@ namespace ProGraphics {
     /**
      * @brief 设置相机参数
      */
-    void setupCamera();
+    bool setupCamera();
+    bool applyPlotRect();
 
     QRectF selectionPlotRect() const;
     bool handleSelectionEvent(QEvent* event);

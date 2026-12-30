@@ -101,9 +101,14 @@ namespace ProGraphics {
       const char *fragmentShaderSource = R"(
             #version 410 core
             in vec4 vertexColor;
+            uniform bool roundPoints;
             out vec4 FragColor;
 
             void main() {
+                if (roundPoints) {
+                    vec2 r = gl_PointCoord - 0.5;
+                    if (dot(r, r) > 0.25) discard;
+                }
                 FragColor = vertexColor;
             }
         )";
@@ -256,6 +261,8 @@ namespace ProGraphics {
     s_shaderProgram->setUniformValue("useInstancing", true);
     s_shaderProgram->setUniformValue("pointSize", m_style.pointSize);
     s_shaderProgram->setUniformValue("uAlphaReplace", alphaReplace);
+    const bool round = m_style.roundPoints && getPrimitiveType() == GL_POINTS;
+    if (round) s_shaderProgram->setUniformValue("roundPoints", true);
 
     m_vao.bind();
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -263,6 +270,7 @@ namespace ProGraphics {
     glDisable(GL_PROGRAM_POINT_SIZE);
     m_vao.release();
     s_shaderProgram->setUniformValue("useInstancing", false);
+    if (round) s_shaderProgram->setUniformValue("roundPoints", false);
     s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
 
     s_shaderProgram->release();
@@ -615,12 +623,14 @@ namespace ProGraphics {
     s_shaderProgram->setUniformValue("projection", projection);
     s_shaderProgram->setUniformValue("view", view);
     s_shaderProgram->setUniformValue("pointSize", m_size); // 使用特定的点大小
+    if (m_style.roundPoints) s_shaderProgram->setUniformValue("roundPoints", true);
     s_shaderProgram->setUniformValue("useInstancing", false);
     s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
     glEnable(GL_PROGRAM_POINT_SIZE);
 
     m_vao.bind();
     glDrawArrays(GL_POINTS, 0, m_vertexCount);
+    if (m_style.roundPoints) s_shaderProgram->setUniformValue("roundPoints", false);
     glDisable(GL_PROGRAM_POINT_SIZE);
     m_vao.release();
 

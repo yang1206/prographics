@@ -1,5 +1,6 @@
 #include "prographics/charts/prps/prps.h"
 #include "core/renderer/prps_renderer_p.h"
+#include "charts/adaptive_layout_p.h"
 #include "charts/cycle_phase_p.h"
 #include "charts/offline_view_p.h"
 #include <QApplication>
@@ -77,6 +78,7 @@ struct PRPSChart::AdaptiveLayout {
     bool previousAxisEnabled = false;
     bool previousSequenceAxis = false;
     float yaw = 0, pitch = 0, depth = 1;
+    float verticalShift = 0;
     QMatrix4x4 initialView;
     QMatrix4x4 model;
 };
@@ -88,22 +90,15 @@ PRPSChart::PRPSChart(QWidget* parent) : Coordinate3D(parent) {
     setAxisName('y', "幅值", "dBm");
     setAxisEnabled(false);
 
-    m_rangeMode = RangeMode::Fixed;
-    m_fixedMin = m_configuredMin = -75.0f;
-    m_fixedMax = m_configuredMax = -30.0f;
-
     setTicksRange('x', PRPSConstants::PHASE_MIN, PRPSConstants::PHASE_MAX, 90);
-    updateAxisTicks(m_fixedMin, m_fixedMax);
+    applyCurrentRange(true);
     setAxisVisible('z', false);
 
     m_animationTimer.setInterval(20);
     m_animationTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_animationTimer, &QTimer::timeout, this, &PRPSChart::updatePRPSAnimation);
     m_recycledGroups.reserve(PRPSConstants::MAX_LINE_GROUPS);
-    m_staticEmptyLabel = new QLabel(QStringLiteral("暂无事件数据"), this);
-    m_staticEmptyLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_staticEmptyLabel->setStyleSheet(QStringLiteral("QLabel { color: white; background: #263448; padding: 8px; }"));
-    m_staticEmptyLabel->hide();
+    m_staticEmptyLabel = OfflineView::createStatusLabel(this, QStringLiteral("暂无事件数据"));
 }
 
 PRPSChart::~PRPSChart() {
@@ -158,16 +153,23 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
         camera.setOrbitRadius(30.0f);
     }
     const float aspect = w > 0 && h > 0 ? static_cast<float>(w) / h : 1.0f;
+    // 按实际视口投影，仅限制取景用的包围盒比例。矮窗将更多留白留给底边刻度。
+    const float extraX = std::clamp((1.5f - aspect) * 36.f, 0.f, 23.f);
+    const float extraY = std::clamp((310.f - h) * .13f, 0.f, 16.f);
+    const float xLimit = std::clamp(1.f - (82.f - extraX) / std::max(w, 1), .54f, .96f);
+    const float yLimit = std::clamp(1.f - (56.f - extraY) / std::max(h, 1), .56f, .94f);
+    const float ratio = std::max(1.02f, float(detail::boundedPlotAspect(aspect * xLimit / yLimit)));
+    layout.verticalShift = std::min(.18f, .86f * extraY / std::max(h, 1));
     if (reset || (camera.getOrbitYaw() == layout.yaw && camera.getOrbitPitch() == layout.pitch)) {
-        // 宽窗口降低相位轴倾角，等比例补偿周期轴投影。用户手动旋转后保持原方位。
-        const float wide = std::sqrt(std::max(1.0f, aspect / 1.8f));
-        const float angle = std::clamp(9.0f * aspect - 2.0f, 13.0f, 21.0f);
+        // 增大俯角以露出底面；窄窗仍保留足够的侧向投影，避免周期轴竖直。
+        const float wide = std::sqrt(std::max(1.0f, ratio / 1.8f));
+        const float angle = std::max(8.25f, 9.f + 7.f * (ratio - 1.3f));
         layout.yaw = 90.0f - angle / wide;
-        layout.pitch = 16.5f / wide;
-        layout.depth = 1.72f * wide;
+        layout.pitch = 20.0f / wide;
+        layout.depth = 1.9f * wide;
         camera.setOrbitYaw(layout.yaw);
         camera.setOrbitPitch(layout.pitch);
-        camera.setFov(4.0f / (wide * wide));
+        camera.setFov(2.5f / (wide * wide));
         auto reference = camera;
         reference.setPivotPoint(center);
         reference.setOrbitRadius(30.0f);
@@ -176,14 +178,11 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     if (w <= 0 || h <= 0) return;
     camera.setAspectRatio(aspect);
     const auto projection = camera.getProjectionMatrix();
-    const float xLimit = std::clamp(1.0f - 82.0f / w, 0.54f, 0.96f);
-    const float yLimit = std::clamp(1.0f - 56.0f / h, 0.56f, 0.94f);
-    // 用初始相机的投影基向量解出能填满可用矩形的相位轴长度。
+    // 用初始相机的投影基向量解出目标比例对应的相位轴长度。
     const float depth = layout.depth;
     const auto xAxis = layout.initialView.mapVector({1, 0, 0});
     const auto yAxis = layout.initialView.mapVector({0, 1, 0});
     const auto zAxis = layout.initialView.mapVector({0, 0, depth});
-    const float ratio = aspect * xLimit / yLimit;
     const float phaseWidth = ratio * (std::abs(yAxis.y()) + std::abs(zAxis.y())) - std::abs(zAxis.x());
     const float projected = std::abs(xAxis.x()) - ratio * std::abs(xAxis.y());
     const float phaseStretch = std::clamp(phaseWidth / std::max(0.1f, projected),
@@ -213,7 +212,11 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
 Coordinate3D::ChartMatrices PRPSChart::chartMatrices() const {
     const auto& current = viewCamera();
     ChartMatrices matrices{current.getProjectionMatrix(), current.getViewMatrix()};
-    if (m_adaptiveLayout) matrices.view *= m_adaptiveLayout->model;
+    if (m_adaptiveLayout) {
+        matrices.view *= m_adaptiveLayout->model;
+        // 透视投影 w = -z。文字、辅助线、数据和拾取共用同一个偏移。
+        matrices.projection(1, 2) -= m_adaptiveLayout->verticalShift;
+    }
     return matrices;
 }
 
@@ -237,9 +240,8 @@ void PRPSChart::resetData() {
     doneCurrent();
     m_nextRenderSlot = 0;
     m_rangeWindow.clear();
-    m_dynamicRange.reset();
+    m_range.reset();
     applyCurrentRange(true);
-    update();
 }
 
 void PRPSChart::setUpdateInterval(int intervalMs) {
@@ -353,10 +355,11 @@ void PRPSChart::paintChartData(const ChartMatrices& matrices) {
                     group->instanceBufferDirty = !m_pulseRenderer->uploadRow(group->renderSlot, group->amplitudes);
                 }
             }
+            const auto range = m_range.display();
             m_pulseRenderer->draw(matrices.projection, matrices.view, zPositions,
                                   m_lineGroups.front()->renderSlot, static_cast<int>(m_lineGroups.size()),
-                                  PRPSConstants::GL_AXIS_LENGTH, m_displayMin, m_displayMax,
-                                  isAdaptiveLayoutEnabled(), backgroundColor());
+                                  PRPSConstants::GL_AXIS_LENGTH, range.first, range.second,
+                                  isAdaptiveLayoutEnabled(), backgroundColor(), height() * devicePixelRatioF());
         }
     }
 
@@ -460,9 +463,9 @@ void PRPSChart::addCycleData(const std::vector<float>& cycleData) {
         return;
     }
 
-    if (m_rangeMode != RangeMode::Fixed) {
+    if (!m_range.fixed()) {
         m_rangeWindow.append(cycleData);
-        updateRangeFromWindow();
+        applyCurrentRange();
     }
     processCycle(cycleData);
     updateAnimationState();
@@ -529,7 +532,7 @@ void PRPSChart::updatePRPSAnimation() {
         cleanupInactiveGroups();
     }
     // 即使停止送入，历史周期退出后也按同一时间滞回规则更新量程。
-    updateRangeFromWindow();
+    if (!m_range.fixed()) applyCurrentRange();
 
     updateAnimationState();
     update();
@@ -552,46 +555,28 @@ void PRPSChart::cleanupInactiveGroups() {
 
 void PRPSChart::setFixedRange(float min, float max) {
     if (rejectStaticConfiguration("setFixedRange")) return;
-    LinearScale::Range range;
-    if (!LinearScale::normalize(min, max, range, 0.0)) {
+    if (!m_range.setFixed(min, max)) {
         qWarning() << "PRPS 量程端点必须为有限数值";
         return;
     }
-    m_rangeMode = RangeMode::Fixed;
-    m_fixedMin = m_configuredMin = range.first;
-    m_fixedMax = m_configuredMax = range.second;
     applyCurrentRange(true);
 }
 
 void PRPSChart::setAutoRange(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAutoRange")) return;
-    const auto seed = getCurrentRange();
-    restoreRangeWindow();
-    m_rangeMode = RangeMode::Auto;
-    m_dynamicRange.setConfig(config);
-    m_dynamicRange.setInitialRange(seed.first, seed.second);
-    m_dynamicRange.setUseInitialRange(false);
-    m_configuredMin = seed.first;
-    m_configuredMax = seed.second;
-    updateRangeFromWindow();
+    if (m_range.fixed()) restoreRangeWindow();
+    m_range.setAuto(config);
     applyCurrentRange(true);
 }
 
 void PRPSChart::setAdaptiveRange(float initialMin, float initialMax, const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAdaptiveRange")) return;
-    LinearScale::Range range;
-    if (!LinearScale::normalize(initialMin, initialMax, range, 0.0)) {
+    const bool restore = m_range.fixed();
+    if (!m_range.setAdaptive(initialMin, initialMax, config)) {
         qWarning() << "PRPS 初始量程端点必须为有限数值";
         return;
     }
-    restoreRangeWindow();
-    m_rangeMode     = RangeMode::Adaptive;
-    m_configuredMin = range.first;
-    m_configuredMax = range.second;
-    m_dynamicRange.setConfig(config);
-    m_dynamicRange.setInitialRange(range.first, range.second);
-    m_dynamicRange.setUseInitialRange(true);
-    updateRangeFromWindow();
+    if (restore) restoreRangeWindow();
     applyCurrentRange(true);
 }
 
@@ -599,22 +584,19 @@ void PRPSChart::setAdaptiveRange(float initialMin, float initialMax, const Dynam
 
 std::pair<float, float> PRPSChart::getCurrentRange() const {
     if (m_dataMode == ChartDataMode::StaticSnapshot) return {static_cast<float>(m_staticAmplitudeAxis.minimum), static_cast<float>(m_staticAmplitudeAxis.maximum)};
-    return {m_displayMin, m_displayMax};
+    return m_range.display();
 }
 
 std::pair<float, float> PRPSChart::getConfiguredRange() const {
     if (m_dataMode == ChartDataMode::StaticSnapshot) return getCurrentRange();
-    return {m_configuredMin, m_configuredMax};
+    return m_range.configured();
 }
 
 // ==================== 运行时调整 API 实现 ====================
 
 void PRPSChart::updateAutoRangeConfig(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("updateAutoRangeConfig")) return;
-    if (m_rangeMode == RangeMode::Auto || m_rangeMode == RangeMode::Adaptive) {
-        m_dynamicRange.setConfig(config);
-        forceUpdateRange();
-    }
+    if (m_range.updateConfig(config)) applyCurrentRange(true);
 }
 
 void PRPSChart::switchToFixedRange(float min, float max) {
@@ -622,71 +604,39 @@ void PRPSChart::switchToFixedRange(float min, float max) {
 }
 
 void PRPSChart::switchToAutoRange() {
-    setAutoRange(m_dynamicRange.getConfig());
+    setAutoRange(m_range.config());
 }
 
 // ==================== 硬限制 API 实现 ====================
 
 void PRPSChart::setHardLimits(float min, float max, bool enabled) {
     if (rejectStaticConfiguration("setHardLimits")) return;
-    m_dynamicRange.setHardLimits(min, max, enabled);
-    if (m_rangeMode != RangeMode::Fixed) {
-        forceUpdateRange();
-    }
+    m_range.setHardLimits(min, max, enabled);
+    if (!m_range.fixed()) applyCurrentRange(true);
 }
 
 std::pair<float, float> PRPSChart::getHardLimits() const {
-    return m_dynamicRange.getHardLimits();
+    return m_range.hardLimits();
 }
 
 void PRPSChart::enableHardLimits(bool enabled) {
     if (rejectStaticConfiguration("enableHardLimits")) return;
-    m_dynamicRange.enableHardLimits(enabled);
-    if (m_rangeMode != RangeMode::Fixed) {
-        forceUpdateRange();
-    }
+    m_range.enableHardLimits(enabled);
+    if (!m_range.fixed()) applyCurrentRange(true);
 }
 
 bool PRPSChart::isHardLimitsEnabled() const {
-    return m_dynamicRange.isHardLimitsEnabled();
+    return m_range.hardLimitsEnabled();
 }
 
 // ==================== 私有方法实现 ====================
 
-void PRPSChart::forceUpdateRange() {
-    updateRangeFromWindow();
-    applyCurrentRange(true);
-}
-
-void PRPSChart::updateRangeFromWindow() {
-    LinearScale::Range bounds;
-    if (m_rangeMode != RangeMode::Fixed && m_rangeWindow.bounds(bounds)) {
-        m_dynamicRange.updateBounds(bounds.first, bounds.second);
-        applyCurrentRange();
-    }
-}
-
 void PRPSChart::applyCurrentRange(bool forceTicks) {
-    const auto range = m_rangeMode == RangeMode::Fixed
-        ? LinearScale::Range{m_fixedMin, m_fixedMax} : m_dynamicRange.getDisplayRange();
-    const bool changed = range != getCurrentRange();
+    const bool changed = m_range.refresh(m_rangeWindow);
     if (!changed && !forceTicks) return;
-    m_displayMin = range.first;
-    m_displayMax = range.second;
-    updateAxisTicks(range.first, range.second);
-    update();
+    const auto range = m_range.display();
+    setTicksRange('y', range.first, range.second, m_range.tickStep());
     if (changed) emit rangeChanged(range.first, range.second);
-}
-
-void PRPSChart::updateAxisTicks(float min, float max) {
-    int targetTicks = m_dynamicRange.getConfig().targetTickCount;
-    const double requestedStep = m_rangeMode == RangeMode::Fixed
-        ? LinearScale::ceilingTickStep(static_cast<double>(max) - min, targetTicks)
-        : LinearScale::tickStep(static_cast<double>(max) - min, targetTicks);
-    const float step = static_cast<float>(std::clamp(requestedStep,
-        static_cast<double>(std::numeric_limits<float>::denorm_min()),
-        static_cast<double>(std::numeric_limits<float>::max())));
-    setTicksRange('y', min, max, step);
 }
 
 void PRPSChart::setPhaseRange(float min, float max) {
@@ -747,7 +697,6 @@ float PRPSChart::mapGLToAmplitude(float glY) const {
 }
 
 void PRPSChart::restoreRangeWindow() {
-    if (m_rangeMode != RangeMode::Fixed) return;
     // 固定量程不扫描每个周期。切回动态量程时仅重建仍在滚动窗口内的极值。
     m_rangeWindow.clear();
     for (const auto& group : m_lineGroups) m_rangeWindow.append(group->amplitudes);
@@ -813,7 +762,8 @@ bool PRPSChart::setStaticEvents(PRPSEventSnapshot::Ptr snapshot) {
     m_staticEmptyLabel->setVisible(m_staticEvents->empty());
     layoutStaticOverlay();
     update();
-    if (previousRange != getCurrentRange()) emit rangeChanged(getCurrentRange().first, getCurrentRange().second);
+    const auto range = getCurrentRange();
+    if (previousRange != range) emit rangeChanged(range.first, range.second);
     return true;
 }
 
@@ -841,7 +791,8 @@ void PRPSChart::useRealtimeData() {
     m_realtimeCoordinateConfig.reset();
     updateAnimationState();
     update();
-    if (previousRange != getCurrentRange()) emit rangeChanged(m_displayMin, m_displayMax);
+    const auto range = getCurrentRange();
+    if (previousRange != range) emit rangeChanged(range.first, range.second);
 }
 
 void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
@@ -870,7 +821,7 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glLineWidth(1.0f);
     if (!m_pulseRenderer->drawEvents(matrices.projection, matrices.view, PRPSConstants::GL_AXIS_LENGTH,
-                                      isAdaptiveLayoutEnabled(), backgroundColor())) {
+                                      isAdaptiveLayoutEnabled(), backgroundColor(), height() * devicePixelRatioF())) {
         m_staticEventsFailed = true;
         qWarning() << "静态 PRPS 绘制失败，CPU 快照仍完整保留";
         m_staticEmptyLabel->setText(QStringLiteral("事件绘制失败，完整数据仍已保留"));
@@ -1030,8 +981,7 @@ void PRPSChart::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void PRPSChart::layoutStaticOverlay() {
-    m_staticEmptyLabel->adjustSize();
-    m_staticEmptyLabel->move((width() - m_staticEmptyLabel->width()) / 2, (height() - m_staticEmptyLabel->height()) / 2);
+    OfflineView::centerStatusLabel(m_staticEmptyLabel, size());
 }
 
 void PRPSChart::resizeEvent(QResizeEvent* event) {

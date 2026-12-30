@@ -349,6 +349,9 @@ void MainWindow::setupUI() {
     statusLayout->addWidget(m_statusLabel);
 
     // 组装控制面板
+    m_prpdAdaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPD 自适应布局"));
+    m_prpdAdaptiveLayoutCheck->setToolTip(QStringLiteral("根据刻度和窗口大小调整绘图区，超宽时在两侧留白。"));
+    controlLayout->addWidget(m_prpdAdaptiveLayoutCheck);
     m_prpsAdaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"));
     m_prpsAdaptiveLayoutCheck->setToolTip(QStringLiteral("调整窗口宽度或拖动图表之间的分隔条，观察相位轴的变化。取消勾选可对比原布局。"));
     controlLayout->addWidget(m_prpsAdaptiveLayoutCheck);
@@ -369,6 +372,8 @@ void MainWindow::setupUI() {
     // 图表区域
     m_prpsChart = new ProGraphics::PRPSChart(central);
     m_prpdChart = new ProGraphics::PRPDChart(central);
+    connect(m_prpdAdaptiveLayoutCheck, &QCheckBox::toggled,
+            m_prpdChart, &ProGraphics::PRPDChart::setAdaptiveLayoutEnabled);
     connect(m_prpsAdaptiveLayoutCheck, &QCheckBox::toggled,
             m_prpsChart, &ProGraphics::PRPSChart::setAdaptiveLayoutEnabled);
 
@@ -514,6 +519,7 @@ void MainWindow::onGenerateBatch(int count) {
 }
 
 void MainWindow::onResetAll() {
+    m_prpdAdaptiveLayoutCheck->setChecked(true);
     m_prpsAdaptiveLayoutCheck->setChecked(true);
     m_rangeModeCombo->setCurrentIndex(0);
     m_rangeMinSpin->setValue(-75);

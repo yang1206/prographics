@@ -8,6 +8,7 @@
 #include <QOpenGLTexture>
 #include <QOpenGLFunctions_4_1_Core>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 
@@ -44,10 +45,10 @@ public:
     }
 
     bool drawEvents(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength,
-                    bool gradient, const QColor& background) {
+                    bool gradient, const QColor& background, float viewportHeight) {
         if (m_eventBatches.empty()) return true;
         if (!m_program.bind()) return false;
-        setView(projection, view, axisLength, gradient, background);
+        setView(projection, view, axisLength, gradient, background, viewportHeight);
         m_program.setUniformValue(m_phaseCountLocation, 0);
         m_eventVao.bind();
         for (const auto& batch : m_eventBatches) {
@@ -123,10 +124,10 @@ public:
 
     void draw(const QMatrix4x4& projection, const QMatrix4x4& view,
               const std::array<float, SlotCount>& zPositions, int firstSlot, int slotCount,
-              float axisLength, float minimum, float maximum, bool gradient, const QColor& background) {
+              float axisLength, float minimum, float maximum, bool gradient, const QColor& background, float viewportHeight) {
         if (slotCount <= 0 || slotCount > SlotCount || firstSlot < 0 || firstSlot >= SlotCount ||
             m_rowCapacity <= 0 || !m_program.bind()) return;
-        setView(projection, view, axisLength, gradient, background);
+        setView(projection, view, axisLength, gradient, background, viewportHeight);
         m_program.setUniformValue(m_phaseCountLocation, m_phaseCount);
         m_program.setUniformValue(m_rangeLocation, QVector2D(minimum, maximum));
         glUniform2d(m_scaleLocation, double(axisLength) / m_phaseCount, double(axisLength) / (double(maximum) - minimum));
@@ -174,12 +175,17 @@ private:
         GLsizei count = 0;
     };
     void setView(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength, bool gradient,
-                 const QColor& background) {
+                 const QColor& background, float viewportHeight) {
         m_program.setUniformValue(m_projectionLocation, projection);
         m_program.setUniformValue(m_viewLocation, view);
         m_program.setUniformValue(m_axisLengthLocation, axisLength);
         m_program.setUniformValue(m_gradientLocation, gradient);
         if (gradient) {
+            // 像素高度还需除以各脉冲的透视 w。接近俯视时不补偿。
+            const float vertical = view(1, 1);
+            const bool upright = vertical > .2f * std::abs(view(2, 1));
+            const float pixels = upright ? projection(1, 1) * vertical * viewportHeight * .5f : 0.f;
+            m_program.setUniformValue(m_pixelScaleLocation, pixels);
             const auto blue = background.lightnessF() < 0.5f ? QVector3D(0.30f, 0.50f, 0.77f)
                                                               : QVector3D(0.23f, 0.34f, 0.54f);
             m_program.setUniformValue(m_blueLocation, blue);
@@ -207,6 +213,7 @@ private:
             uniform int rowCounts[80];
             uniform float zPositions[80];
             uniform bool gradient;
+            uniform float pixelScale;
             out vec4 vertexColor;
             out float level;
 
@@ -228,6 +235,7 @@ private:
                         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
                         return;
                     }
+                    x = float(double(rowCapacity == phaseCount ? float(index) : sampleData.y) * scale.x);
                     // 只裁掉被后续同相位、同深度的不透明脉冲遮住的部分。
                     // 分桶、渐隐及未重合的周期仍从原点绘制。
                     if (newerRows[slot] > 0) {
@@ -237,7 +245,10 @@ private:
                             if (next > cover && !isinf(next)) cover = next;
                         }
                         float coverY = float((double(cover) - amplitudeRange.x) * scale.y);
-                        if (gradient || coverY > 0.3 * axisLength) {
+                        float baseW = -(view[0][2] * x + view[2][2] * z + view[3][2]);
+                        bool opaque = gradient ? (pixelScale == 0.0 || coverY * pixelScale >= baseW)
+                                               : coverY > 0.3 * axisLength;
+                        if (opaque) {
                             if (cover >= min(amplitude, amplitudeRange.y)) {
                                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
                                 return;
@@ -246,7 +257,6 @@ private:
                         }
                     }
                     // Map in double precision before rounding to the same chart units as the axes.
-                    x = float(double(rowCapacity == phaseCount ? float(index) : sampleData.y) * scale.x);
                     y = min(axisLength, float((double(amplitude) - amplitudeRange.x) * scale.y));
                     height = y / axisLength;
                 }
@@ -256,6 +266,15 @@ private:
                 vec3 rgb = clamp(vec3(t - 2.0, 2.0 - abs(t - 2.0), 2.0 - t), 0.0, 1.0);
                 float alpha = gradient ? (phaseCount == 0 ? 0.90 : 1.0) : min(1.0, 0.3 + height * (0.7 / 0.3));
                 if (phaseCount > 0 && z < 2.0) alpha = z / 2.0;
+                // 亚像素竖线按覆盖率混合，避免密集的低幅值脉冲在矮窗口产生明暗条纹。
+                if (gradient && base == 0.0 && y > 0.0 && pixelScale > 0.0) {
+                    float baseW = gl_Position.w + (gl_VertexID == 1 ? y * view[1][2] : 0.0);
+                    if (y * pixelScale < baseW) {
+                        alpha *= y * pixelScale / baseW;
+                        if (gl_VertexID == 1)
+                            gl_Position.y += (baseW / pixelScale - y) * projection[1][1] * view[1][1];
+                    }
+                }
                 vertexColor = vec4(rgb, alpha);
             }
         )";
@@ -298,6 +317,7 @@ private:
         m_rangeLocation = m_program.uniformLocation("amplitudeRange");
         m_scaleLocation = m_program.uniformLocation("scale");
         m_gradientLocation = m_program.uniformLocation("gradient");
+        m_pixelScaleLocation = m_program.uniformLocation("pixelScale");
         m_blueLocation = m_program.uniformLocation("blue");
         m_vbo.setUsagePattern(QOpenGLBuffer::DynamicDraw);
         for (auto* vao : {&m_vao, &m_eventVao}) {
@@ -358,6 +378,7 @@ private:
     int m_rangeLocation = -1;
     int m_scaleLocation = -1;
     int m_gradientLocation = -1;
+    int m_pixelScaleLocation = -1;
     int m_blueLocation = -1;
     int m_axisLengthLocation = -1;
     bool m_initialized = false;

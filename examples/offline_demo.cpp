@@ -49,6 +49,11 @@ QWidget* createOfflineDemo() {
         prps->setTicksStyle(axis, style);
         prps->setAxisAndGridColor(axis, style.color, QColor("#bdcad8"), QColor("#dce4ec"));
     }
+    prpd->setAdaptiveLayoutEnabled(true);
+    auto* prpdLayoutCheck = new QCheckBox(QStringLiteral("PRPD 自适应布局"), window);
+    prpdLayoutCheck->setChecked(prpd->isAdaptiveLayoutEnabled());
+    controls->addWidget(prpdLayoutCheck);
+    QObject::connect(prpdLayoutCheck, &QCheckBox::toggled, prpd, &PRPDChart::setAdaptiveLayoutEnabled);
     prps->setAdaptiveLayoutEnabled(true);
     auto* adaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"), window);
     adaptiveLayoutCheck->setChecked(prps->isAdaptiveLayoutEnabled());
@@ -86,6 +91,7 @@ QWidget* createOfflineDemo() {
     status->setWordWrap(true);
     layout->addWidget(status);
     const auto updateTabControls = [=](int tab) {
+        prpdLayoutCheck->setVisible(tab == 0);
         adaptiveLayoutCheck->setVisible(tab == 1);
         tooltipCheck->setVisible(tab == 0);
         legendCheck->setVisible(tab == 0);

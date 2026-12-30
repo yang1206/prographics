@@ -6,7 +6,7 @@
 
 namespace ProGraphics {
 class LineChartOverlay;
-class LineLegend;
+namespace detail { class SeriesLegend; }
 
 /// 通用多序列折线图。数据和交互接口均在控件所属线程调用。
 class PROGRAPHICS_EXPORT LineChart : public Coordinate2D {
@@ -139,7 +139,7 @@ private:
     std::optional<Sample> m_hover;
     std::optional<QPointF> m_hoverPosition;
     LineChartOverlay* m_overlay = nullptr;
-    LineLegend* m_legend = nullptr;
+    detail::SeriesLegend* m_legend = nullptr;
     std::unique_ptr<Gpu> m_gpu;
     std::unique_ptr<Layout> m_layout;
     QMetaObject::Connection m_contextConnection;

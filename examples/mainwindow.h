@@ -45,6 +45,7 @@ private:
 
     ProGraphics::PRPSChart *m_prpsChart;
     ProGraphics::PRPDChart *m_prpdChart;
+    QCheckBox *m_prpdAdaptiveLayoutCheck;
     QCheckBox *m_prpsAdaptiveLayoutCheck;
 
     // 数据生成

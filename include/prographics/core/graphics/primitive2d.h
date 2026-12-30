@@ -78,6 +78,7 @@ namespace ProGraphics {
     bool filled = true; ///< 是否填充
     QVector4D borderColor = QVector4D(0.0f, 0.0f, 0.0f, 1.0f); ///< 边框颜色
     float borderWidth = 0.0f; ///< 边框宽度
+    bool roundPoints = false; ///< GL_POINTS 使用圆形轮廓
   };
 
 
@@ -240,7 +241,8 @@ namespace ProGraphics {
     void setStyle(const Primitive2DStyle &style) {
       if (m_style.lineWidth == style.lineWidth && m_style.pointSize == style.pointSize &&
           m_style.lineStyle == style.lineStyle && m_style.filled == style.filled &&
-          m_style.borderColor == style.borderColor && m_style.borderWidth == style.borderWidth) {
+          m_style.borderColor == style.borderColor && m_style.borderWidth == style.borderWidth &&
+          m_style.roundPoints == style.roundPoints) {
         return;
       }
       m_style = style;

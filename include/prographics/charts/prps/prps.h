@@ -7,6 +7,7 @@
 #include <QWaitCondition>
 #include "prographics/prographics_export.h"
 #include "prographics/charts/coordinate/coordinate3d.h"
+#include "prographics/charts/detail/amplitude_range.h"
 #include "prographics/charts/offline_data.h"
 #include "prographics/core/graphics/primitive2d.h"
 #include "prographics/utils/utils.h"
@@ -106,8 +107,8 @@ namespace ProGraphics {
     /**
      * @brief 启用按视口宽高比取景的 PRPS 布局，默认关闭。
      *
-     * 相位轴随窗口延长，幅值刻度贴合后墙左边，周期刻度沿右侧底边排列。保留手动旋转与缩放，
-     * 关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
+     * 相位轴随窗口适度延长，超宽时两侧留白。幅值刻度贴合后墙左边，周期刻度沿右侧底边排列。
+     * 保留手动旋转与缩放，关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
      */
     void setAdaptiveLayoutEnabled(bool enabled);
     bool isAdaptiveLayoutEnabled() const { return m_adaptiveLayout != nullptr; }
@@ -150,7 +151,7 @@ namespace ProGraphics {
     /**
      * @brief 获取当前量程模式
      */
-    RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_rangeMode; }
+    RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_range.mode(); }
 
     /**
      * @brief 获取当前显示范围
@@ -405,15 +406,7 @@ namespace ProGraphics {
     float m_prpsScrollSpeed = 5.0f; ///< 每秒移动距离，等同于原来每 20ms 移动 0.1
     double m_playbackRate = 1.0; ///< 当前实例的滚动动画时间倍率
 
-    DynamicRange m_dynamicRange{-75.0f, -30.0f, DynamicRange::DynamicRangeConfig()};
-
-    RangeMode m_rangeMode = RangeMode::Fixed;
-    float m_fixedMin = -75.0f;
-    float m_fixedMax = -30.0f;
-    float m_configuredMin = -75.0f;
-    float m_configuredMax = -30.0f;
-    float m_displayMin = -75.0f;
-    float m_displayMax = -30.0f;
+    detail::AmplitudeRange<RangeMode> m_range;
 
     float m_phaseMin = PRPSConstants::PHASE_MIN;
     float m_phaseMax = PRPSConstants::PHASE_MAX;
@@ -448,13 +441,7 @@ namespace ProGraphics {
 
     void restoreRangeWindow();
 
-    void forceUpdateRange();
-
-    void updateRangeFromWindow();
-
     void applyCurrentRange(bool forceTicks = false);
-
-    void updateAxisTicks(float min, float max);
 
     void syncPhaseAmplitudePlaneDrawers();
 

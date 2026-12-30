@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #define CHECK(expression) do { if (!(expression)) { \
@@ -143,7 +144,9 @@ void checkFraming(LayoutProbe& chart) {
     const auto back = chart.project({6, 0, 0});
     const double height = front.y() - chart.project({6, 6, 6}).y();
     CHECK(back.x() - front.x() > 0.25 * height);
-    CHECK(front.y() - back.y() > 0.42 * height);
+    CHECK(front.y() - back.y() > 0.55 * height);
+    const auto phase = QLineF(chart.project({0, 0, 6}), front).length();
+    CHECK(phase < 5.5 * QLineF(front, back).length());
     for (float x : {0.0f, 6.0f}) {
         for (float y : {0.0f, 6.0f}) {
             for (float z : {0.0f, 6.0f}) {
@@ -200,6 +203,12 @@ void checkStaticEventReuse() {
     CHECK(chart.setStaticEvents(first));
     CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
     checkFirst();
+    chart.resize(736, 184);
+    QApplication::processEvents();
+    const auto shortFrame = chart.grabFramebuffer();
+    CHECK(!shortFrame.isNull() && chart.grabFramebuffer() == shortFrame);
+    CHECK(chart.renderDiagnostics().staticUploads == 4);
+    checkFirst();
 }
 
 void checkPicking(const LayoutProbe& chart) {
@@ -231,6 +240,81 @@ void checkFixedWindow(int capacity) {
     chart.setAdaptiveRange(-50, -20, cfg);
     range = chart.getCurrentRange();
     CHECK(range.first <= -80 && range.second >= 20);
+}
+
+void loadSnapshot(ProGraphics::PRPDChart& chart) {
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = data.amplitudeBins = 1;
+    data.phaseEdges = {0, 360};
+    data.amplitudeEdges = {-70, 0};
+    data.counts = {1};
+    CHECK(chart.setStaticHistogram(ProGraphics::PRPDHistogramSnapshot::prepare(std::move(data))));
+}
+
+void loadSnapshot(ProGraphics::PRPSChart& chart) {
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.push_back({90, -40, 0.5, 1});
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+}
+
+template<class Chart>
+void checkRangeTransitions() {
+    using Mode = typename Chart::RangeMode;
+    Chart chart;
+    chart.setPhasePoint(2);
+    chart.setAdaptiveLayoutEnabled(true);
+    int changes = 0;
+    QObject::connect(&chart, &Chart::rangeChanged, [&](float lo, float hi) {
+        ++changes;
+        CHECK(chart.getCurrentRange() == std::make_pair(lo, hi));
+        if (chart.dataMode() == ProGraphics::ChartDataMode::Realtime) {
+            const auto& ticks = chart.config().ticks.y.range;
+            CHECK(ticks.min == lo && ticks.max == hi && ticks.step > 0);
+        }
+    });
+    chart.setFixedRange(-10, -60);
+    chart.setFixedRange(-60, -10);
+    chart.setAdaptiveRange(-50, std::numeric_limits<float>::infinity());
+    CHECK(changes == 1 && chart.getRangeMode() == Mode::Fixed);
+    CHECK(chart.getConfiguredRange() == std::make_pair(-60.f, -10.f));
+    chart.addCycleData({-90, 20});
+    chart.setHardLimits(-55, -15);
+    CHECK(changes == 1 && chart.isHardLimitsEnabled());
+    chart.switchToAutoRange();
+    CHECK(changes == 2 && chart.getRangeMode() == Mode::Auto);
+    CHECK(chart.getCurrentRange() == chart.getHardLimits());
+    CHECK(chart.getConfiguredRange() == std::make_pair(-60.f, -10.f));
+    chart.enableHardLimits(false);
+    CHECK(changes == 3 && chart.getCurrentRange().first <= -90 && chart.getCurrentRange().second >= 20);
+
+    chart.resetData();
+    CHECK(chart.getCurrentRange() == chart.getConfiguredRange());
+    chart.setAdaptiveRange(-50, -20);
+    chart.addCycleData({-45, -25});
+    const auto realtime = chart.getCurrentRange();
+    CHECK(realtime == std::make_pair(-50.f, -20.f));
+    const int before = changes;
+    loadSnapshot(chart);
+    CHECK(chart.getRangeMode() == Mode::Fixed);
+    CHECK(chart.getConfiguredRange() == std::make_pair(-70.f, 0.f));
+    chart.setFixedRange(-100, 100);
+    CHECK(changes == before + 1);
+    chart.useRealtimeData();
+    CHECK(changes == before + 2 && chart.getRangeMode() == Mode::Adaptive);
+    CHECK(chart.getCurrentRange() == realtime && chart.getConfiguredRange() == realtime);
+
+    // 通知发出后不能再用默认步长覆盖调用方在槽中设定的刻度。
+    chart.setFixedRange(-100, 100);
+    const auto connection = QObject::connect(&chart, &Chart::rangeChanged, [&](float lo, float hi) {
+        chart.setTicksRange('y', lo, hi, 3.f);
+    });
+    chart.setAutoRange();
+    QObject::disconnect(connection);
+    CHECK(chart.config().ticks.y.range.step == 3.f);
+    ProGraphics::DynamicRange::DynamicRangeConfig config;
+    config.targetTickCount = 10;
+    chart.updateAutoRangeConfig(config);
+    CHECK(chart.config().ticks.y.range.step != 3.f);
 }
 
 void checkCustomAxes() {
@@ -310,6 +394,8 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     checkFixedWindow<ProGraphics::PRPDChart>(ProGraphics::PRPDConstants::MAX_CYCLES);
     checkFixedWindow<ProGraphics::PRPSChart>(ProGraphics::PRPSConstants::MAX_LINE_GROUPS);
+    checkRangeTransitions<ProGraphics::PRPDChart>();
+    checkRangeTransitions<ProGraphics::PRPSChart>();
     checkCustomAxes();
     checkIndexedPicking();
     LayoutProbe chart;
@@ -326,13 +412,19 @@ int main(int argc, char** argv) {
     chart.setViewport(762, 326);
     chart.checkLabels();
     double lastWidth = 0;
-    for (int width : {300, 600, 900, 1500}) {
+    for (int width : {300, 600, 760, 900}) {
         chart.setViewport(width, 300);
         checkFraming(chart);
         const double phaseWidth = chart.project({6, 0, 6}).x() - chart.project({0, 0, 6}).x();
         CHECK(phaseWidth > lastWidth);
         lastWidth = phaseWidth;
     }
+    chart.setViewport(1500, 300);
+    checkFraming(chart);
+    const auto cappedWidth = chart.project({6, 0, 6}).x() - chart.project({0, 0, 6}).x();
+    CHECK(std::abs(cappedWidth - lastWidth) < 0.01);
+    chart.setViewport(736, 184);
+    checkFraming(chart);
 
     ProGraphics::PRPSEventSequenceData data;
     data.events.push_back({270.0, -17.5, 0.25, 123});

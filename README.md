@@ -28,7 +28,7 @@ ProGraphics 是一个基于 Qt 和 OpenGL 的现代化数据可视化图表库�
 - CMake 3.16+
 - Qt 6.0+
 - OpenGL 4.1+ (Core Profile)
-- C++17 兼容的编译器
+- 支持 C++20 的编译器（`ProGraphics::ProGraphics` 会向使用方传递 `cxx_std_20` 要求）
 
 ### 平台支持
 - Windows 10/11 (仅支持 MSVC)

@@ -56,7 +56,8 @@ int main(int argc, char* argv[]) {
     auto* charts = new QHBoxLayout;
     auto* prpd = new ProGraphics::PRPDChart(&window);
     auto* prps = new ProGraphics::PRPSChart(&window);
-    prps->setAdaptiveLayoutEnabled(true); // 示例开启自适应布局，库默认关闭
+    prpd->setAdaptiveLayoutEnabled(true); // 两张图分别开启，库默认关闭
+    prps->setAdaptiveLayoutEnabled(true);
     charts->addWidget(prpd);
     charts->addWidget(prps);
     layout->addLayout(charts);
@@ -114,6 +115,10 @@ int main(int argc, char* argv[]) {
 
 ## PRPD 图表
 
+调用 `prpd->setAdaptiveLayoutEnabled(true)` 开启自适应布局，`isAdaptiveLayoutEnabled()` 查询当前状态。实时和静态模式共用开关。关闭后按原有显示模式、边距和方形点绘制。这个开关与幅值量程的 `setAdaptiveRange()` 相互独立。
+
+开启后，图表先为刻度、轴名和静态颜色分度条预留空间。剩余空间的宽高比在 1∶1 到 2∶1 之间时，绘图区占满可用空间。继续加宽窗口时，相位轴延长的速度逐渐降低，绘图区最宽为 2.5∶1。过窄时上下留白，过宽时左右留白。默认圆点直径随绘图区和屏幕缩放调整，显式设置的 `setStaticPointSize()` 仍按设备像素生效。小窗口优先保留端点刻度，分箱、频次和选区的数据坐标不变。
+
 PRPD 将当前幅值范围分为 100 个格子，按相位和幅值累计频次。超过 500 个周期后，最老周期退出统计；停止输入不会自动清除已有周期。
 
 颜色使用每格频次与全图最大频次的比值。多个周期落在同一个幅值格，会形成高频红带；其他区域频次相对较低时仍可能呈蓝色。颜色表示相对频次，不直接表示幅值大小。
@@ -124,7 +129,7 @@ PRPD 将当前幅值范围分为 100 个格子，按相位和幅值累计频次�
 
 每个输入周期形成一组脉冲竖线。最多保留 80 个周期，超出后移除最老周期。
 
-调用 `prps->setAdaptiveLayoutEnabled(true)` 开启自适应布局。左侧默认敞开，幅值轴贴合后墙左边缘，刻度对齐水平网格线。相位沿底面前沿向右，周期沿右侧底边向后。新周期从前沿进入，逐渐向后滚动并淡出。宽窗口中相位轴延长，底面保留纵深。图表按实际宽高比做透视投影，调整窗口时保留手动旋转和缩放。调用 `resetCameraToOptimalView()` 可回到初始视角。
+调用 `prps->setAdaptiveLayoutEnabled(true)` 开启自适应布局。左侧默认敞开，幅值轴贴合后墙左边缘，刻度对齐水平网格线。相位沿底面前沿向右，周期沿右侧底边向后。新周期从前沿进入，逐渐向后滚动并淡出。相位轴随窗口适度延长，超宽时两侧留白，保留底面纵深和幅值高度。图表按真实视口宽高比做透视投影，调整窗口时保留手动旋转和缩放。调用 `resetCameraToOptimalView()` 可回到初始视角。
 
 实时周期轴默认按 50 Hz 标定，1 倍速下显示约 1.2 秒，即 0 到 60 个周期。刻度代表滚动距离，输入不均匀时不能用它统计已收到的周期数。可用 `prps->setTicksRange('z', 0, 72, 12)` 改用 60 Hz 标定。静态模式按快照的 `sequence` 范围、名称和单位标注，最小值在前沿。点选竖线返回原始事件索引和源 ID。
 
@@ -384,7 +389,7 @@ prpd->setAmplitudeReferenceLinePickTolerancePx(6.0f);
 
 可监听 `amplitudeReferenceLineDragStarted`、`amplitudeReferenceLineDragged` 和 `amplitudeReferenceLineDragEnded`，信号参数均为参考线索引及幅值。拖动 PRPD 参考线不会自动更新 PRPS，联动由调用方处理。
 
-两种图表均可设置轴名称及刻度格式：
+两种图表均可设置轴名称及刻度格式。
 
 ```cpp
 prpd->setAxisName('y', "幅值", "dBm");
@@ -393,11 +398,11 @@ prpd->setTicksFormatter('y', [](float value) {
 });
 ```
 
-普通布局默认按步长选择小数位数，至少保留一位。PRPS 自适应布局会省略整数末尾的零，相位单位为 ° 时在数字后标注度数。自定义格式优先，显示小范围数据时应保留足够的小数位以区分相邻刻度。
+普通布局默认按步长选择小数位数，至少保留一位。两种图表的自适应布局都会省略整数末尾的零，相位单位为 ° 时在数字后标注度数。自定义格式优先，显示小范围数据时应保留足够的小数位以区分相邻刻度。
 
 ## 示例与压力测试
 
-启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPS 自适应布局**，库本身仍默认关闭。
+启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPD 自适应布局** 和 **PRPS 自适应布局**，库本身仍默认关闭。离线示例只显示当前页对应的开关。
 
 - **实时示例** 在左侧生成数据，拖动两张图之间的分隔条或调整窗口宽度，观察相位轴的变化。取消勾选可对比原布局，点击“重置”会重新勾选。
 - **离线示例** 打开后默认显示“50 周期示例”，每个周期 720 个采样点。切换顶部的“PRPS 自适应布局”可用同一批合成数据比较两种布局。选择“逐事件序列”后可填写事件数量并点击“生成数据”。切换到 PRPD 页签后，可选择“矩形选区”或“多边形圈选”，提交后查看选区的相位和幅值范围。
