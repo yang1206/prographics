@@ -1,8 +1,7 @@
 ﻿#include "prographics/charts/prps/prps.h"
-#include "charts/offline_view_p.h"
+#include "charts/adaptive_layout_p.h"
 #include <QFontMetricsF>
 #include <QLineF>
-#include <QLocale>
 #include <algorithm>
 #include <cmath>
 
@@ -12,65 +11,25 @@ namespace ProGraphics {
 QVector<AxisTicks::Tick> PRPSChart::layoutTicks(char axis, bool withText) const {
     const auto& cfg = config().ticks;
     const auto& ticks = axis == 'x' ? cfg.x : axis == 'y' ? cfg.y : cfg.z;
-    if (ticks.customTicks) {
-        auto result = *ticks.customTicks;
-        if (axis == 'z') {
-            for (auto& tick : result) tick.position = 1.0f - tick.position;
-        }
-        return result;
-    }
-
     double lo = ticks.range.min, hi = ticks.range.max, step = ticks.range.step;
-    const auto* physical = ticks.formatter.target<OfflineView::AxisFormatter>();
-    const bool fromSnapshot = physical && lo == 0 && hi == 1 && step == 0.25;
     const AxisTicks::TickConfig::Range defaults;
-    if (fromSnapshot) {
-        lo = physical->axis.minimum;
-        hi = physical->axis.maximum;
-        step = axis == 'x' ? (hi - lo) / 4 : LinearScale::tickStep(hi - lo, axis == 'y' ? 8 : 6);
-    } else if (axis == 'z' && m_dataMode == ChartDataMode::Realtime &&
-               lo == defaults.min && hi == defaults.max && step == defaults.step) {
+    if (axis == 'z' && m_dataMode == ChartDataMode::Realtime &&
+        lo == defaults.min && hi == defaults.max && step == defaults.step) {
         // 默认 50 Hz，前沿为当前周期。可用 setTicksRange('z', ...) 按实际工频标定。
         hi = PRPSConstants::MAX_Z_POSITION * 50.0 / m_prpsScrollSpeed;
         step = LinearScale::tickStep(hi, 7);
-    } else if (axis == 'y' && !ticks.formatter && m_rangeMode == RangeMode::Fixed &&
-               lo == m_displayMin && hi == m_displayMax &&
-               step == float(LinearScale::ceilingTickStep(hi - lo, m_dynamicRange.getConfig().targetTickCount))) {
-        step = LinearScale::tickStep(hi - lo, 8);
+    } else if (axis == 'y' && !ticks.formatter) {
+        step = m_range.layoutStep(lo, hi, step);
     }
-    if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(step) || step <= 0 || hi <= lo) return {};
-
     const bool degrees = axis == 'x' && config().names.x.unit == QStringLiteral("°");
-    QVector<AxisTicks::Tick> result;
-    const auto append = [&](double value) {
-        float t = float((value - lo) / (hi - lo));
-        QString text;
-        if (withText) {
-            if (ticks.formatter && !fromSnapshot) text = ticks.formatter(float(value));
-            else {
-                text = QString::number(value, 'g', fromSnapshot ? QLocale::FloatingPointShortest : 7);
-                if (degrees) text += QChar(0x00b0);
-            }
-        }
-        result.push_back({axis == 'z' ? 1.0f - t : t, text});
-    };
-    const int count = int(std::min(10000.0, std::floor((hi - lo) / step + 1e-6)));
-    for (int i = 0; i <= count; ++i) append(std::min(hi, lo + i * step));
-    if (hi - (lo + count * step) > step * 1e-6) append(hi);
-    return result;
+    return detail::adaptiveTicks(ticks, axis, degrees, withText, lo, hi, step);
 }
 
 void PRPSChart::layoutGrid(Grid::Config& grid) const {
     if (!m_adaptiveLayout || !config().grid.enabled) return;
-    const auto positions = [&](char axis) {
-        QVector<float> result;
-        const auto ticks = layoutTicks(axis, false);
-        for (const auto& tick : ticks) result.push_back(tick.position * grid.size);
-        return result;
-    };
-    grid.xy.positions1 = grid.xz.positions1 = positions('x');
-    grid.xy.positions2 = grid.yz.positions1 = positions('y');
-    grid.yz.positions2 = grid.xz.positions2 = positions('z');
+    grid.xy.positions1 = grid.xz.positions1 = detail::gridPositions(layoutTicks('x', false), grid.size);
+    grid.xy.positions2 = grid.yz.positions1 = detail::gridPositions(layoutTicks('y', false), grid.size);
+    grid.yz.positions2 = grid.xz.positions2 = detail::gridPositions(layoutTicks('z', false), grid.size);
     const auto shade = [](Grid::PlaneConfig& plane, float opacity) {
         plane.fillColor = plane.majorColor;
         plane.fillColor.setW(opacity * plane.majorColor.w());
@@ -170,6 +129,13 @@ void PRPSChart::collectCoordinateLabels(QPainter& painter, const ChartMatrices& 
         };
         auto label = makeTitle(text);
         if (axis == 'z') {
+            // 窄窗右侧只放轴名，让文字沿周期轴移动，不将其挤回刻度所在的区域。
+            if (label.inkBounds().right() > width() - 3 && !title.isEmpty()) {
+                label = makeTitle(title);
+                const qreal shift = std::max(0.0, label.inkBounds().right() - (width() - 3));
+                if (std::abs(edge.dx()) > 1)
+                    label.baseline -= (edge.p2() - edge.p1()) * std::clamp(shift / edge.dx(), -0.4, 0.4);
+            }
             // 矮窗口沿周期轴向上移动标题，避免贴边后压到中间刻度。
             const qreal overflow = label.inkBounds().bottom() - (height() - 3);
             if (overflow > 0 && std::abs(edge.dy()) > 1) {

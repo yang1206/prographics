@@ -1,4 +1,11 @@
+﻿#include "line_chart_acceptance.h"
 #include "line_chart_demo.h"
+#include "demo_page.h"
+#include "prographics/charts/prps/prps.h"
+#include "mainwindow.h"
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -15,6 +22,7 @@
 #include <QOpenGLFunctions_4_1_Core>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QScreen>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QSysInfo>
 #include <QTimer>
@@ -25,6 +33,22 @@
 
 namespace {
 using Chart=ProGraphics::LineChart;
+QVector<ProGraphics::LineChart::Series> makeLineDemoSeries(bool irregular, double phase) {
+    auto series = makeLineSeriesLayout(irregular);
+    for (int c = 0; c < 8; ++c) {
+        auto& s = series[c];
+        for (int i = 0; i < 2048; ++i) {
+            const double x = i * 0.01 + (irregular ? 0.002 * std::sin(i * 0.17) : 0);
+            if (irregular)
+                s.x[i] = x;
+            s.y[i] = c * 2.5 + 0.45 * std::sin(x * (2 + c * 0.13) + phase) + 0.12 * std::cos(x * 13 + phase * 0.7);
+        }
+        // 单个采样点的窄尖峰，位置固定，换帧时仍可逐点读数。
+        s.y[256 + c * 173] = c * 2.5 + 1.8;
+    }
+    return series;
+}
+
 class StandaloneLineProbe final : public Chart {
 public:
     GLenum error=GL_NO_ERROR;
@@ -36,7 +60,7 @@ protected:
             if(error==GL_NO_ERROR) error=next;
     }
 };
-void mouse(Chart* c,QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods={}) {
+void mouse(QWidget* c,QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods={}) {
     QMouseEvent event(type,p,c->mapToGlobal(p),button,buttons,mods); QApplication::sendEvent(c,&event);
 }
 void wheel(Chart* c,QPointF p,int delta,Qt::KeyboardModifiers mods={}) {
@@ -50,7 +74,7 @@ QJsonObject distribution(QVector<double> values) {
 }
 class Acceptance final : public QObject {
 public:
-    Acceptance(QWidget* demo,QString path) : QObject(demo),window(demo),reportPath(std::move(path)) {
+    Acceptance(MainWindow* demo,QString path) : QObject(demo),window(demo),reportPath(std::move(path)) {
         chart=dynamic_cast<DemoLineChart*>(demo->findChild<Chart*>("lineChart"));
         chart->setRenderProfilingEnabled(true);
         running=demo->findChild<QCheckBox*>("lineRunning");
@@ -63,7 +87,7 @@ public:
             }
         });
         clock.start();
-        chart->paintMeasured=[this](double ms) {
+        connect(chart,&DemoLineChart::paintMeasured,this,[this](double ms) {
             if(measuring) {
                 paints.append(ms);
                 const auto& measured=chart->lastFrameRenderMetrics();
@@ -80,7 +104,7 @@ public:
                         {"dataMs",stages.cpuNs[2]/1e6},{"textCacheRebuilt",stages.textCacheRebuilt}});
                 }
             }
-        };
+        });
         connect(chart,&QOpenGLWidget::frameSwapped,this,[this] {
             double now=clock.nsecsElapsed()/1e6;
             if(measuring && lastFrame>0) {
@@ -254,7 +278,7 @@ private:
         chart->setLegendEnabled(true); chart->fitToData(); QApplication::processEvents();
     }
     bool coloredAt(const QImage& image,QPointF logical,QColor color,double radius=2) {
-        const double dpr=chart->devicePixelRatioF();
+        const double dpr=image.devicePixelRatio();
         const QPointF expected=logical*dpr;
         for(int dy=-qCeil(radius*dpr);dy<=qCeil(radius*dpr);++dy)
             for(int dx=-qCeil(radius*dpr);dx<=qCeil(radius*dpr);++dx) {
@@ -375,7 +399,9 @@ private:
         check(closest<=2,"GPU spike aligns with logical mouse coordinates at current DPI");
         image.save(reportPath+".framebuffer.png");
         const auto composed=chart->grab().toImage();
-        check(coloredAt(composed,pixel,QColor(255,214,92)) && coloredAt(composed,bPixel,QColor(245,139,206)),"Qt composed A and B cursor markers align with GPU spikes");
+        const auto palette = ProGraphics::ChartTheme::light();
+        check(coloredAt(composed, pixel, palette.cursorA) && coloredAt(composed, bPixel, palette.cursorB),
+              "Qt composed A and B cursor markers align with GPU spikes");
         window->grab().save(reportPath+".window.png");
         chart->clearCursors(); window->findChild<QCheckBox*>("lineCursors")->setChecked(false);
         baselineUploads=chart->dataUploadCount(); step=0;
@@ -431,11 +457,256 @@ private:
                         check(feed.displayed==feed.submitted && !feed.pending && feed.rejected==0,"rate changes preserve all submitted frames");
                         feedCounts={{"submitted",qint64(feed.submitted)},{"displayed",qint64(feed.displayed)},
                                     {"rejected",qint64(feed.rejected)},{"pending",feed.pending}};
-                        finish();
+                        streamChecks();
                     });
                 });
             });
         });
+    }
+    QListWidgetItem* entry(const QString& id) const {
+        auto* list = window->findChild<QListWidget*>("navigation");
+        for (int i = 0; i < list->count(); ++i) {
+            auto* item = list->item(i);
+            if (item->data(Qt::UserRole).toString() == id) return item;
+        }
+        return nullptr;
+    }
+    DemoPage* navigate(const QString& id) {
+        auto* item = entry(id);
+        if (item) {
+            auto* list = item->listWidget();
+            list->scrollToItem(item);
+            const auto pos = list->visualItemRect(item).center();
+            mouse(list->viewport(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+            mouse(list->viewport(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, {});
+        }
+        QApplication::processEvents();
+        auto* page = window->currentPage();
+        check(item && item->isSelected() && page && page->isVisible() &&
+              window->windowTitle().startsWith(item->data(Qt::AccessibleTextRole).toString()),
+              "open gallery page " + id);
+        return page;
+    }
+    void streamChecks() {
+        auto* page = navigate("stream");
+        auto* wave = page->findChild<Chart*>("lineChart");
+        auto* follow = page->findChild<QCheckBox*>("lineFollow");
+        auto* toggle = page->findChild<QCheckBox*>("lineRunning");
+        check(wave && follow && toggle && toggle->isChecked(), "demo provides a running rolling window");
+        if (!wave || !follow || !toggle) {
+            finish();
+            return;
+        }
+        QApplication::processEvents();
+        window->grab().save(reportPath + ".stream.png");
+        toggle->setChecked(false);
+        wave->grabFramebuffer();
+        const auto initial = wave->dataUploadBytes();
+        toggle->setChecked(true);
+        QTimer::singleShot(500, this, [this, wave, toggle, follow, initial] {
+            toggle->setChecked(false);
+            wave->grabFramebuffer();
+            const auto right = wave->xRange().max;
+            const auto bytes = wave->dataUploadBytes();
+            check(wave->sampleCount("CH1") == 2048 && right > 20.47 &&
+                      near(right, wave->series().first().xStart + 20.47) && bytes > initial &&
+                      bytes - initial < 8 * 2048 * sizeof(double),
+                  "rolling demo follows the newest data with partial uploads");
+            QTimer::singleShot(150, this, [this, wave, toggle, follow, right, bytes] {
+                check(wave->dataUploadBytes() == bytes && near(wave->xRange().max, right), "paused feed stays still");
+                follow->setChecked(false);
+                toggle->setChecked(true);
+                QTimer::singleShot(400, this, [this, wave, toggle, right, bytes] {
+                    toggle->setChecked(false);
+                    wave->grabFramebuffer();
+                    check(wave->dataUploadBytes() > bytes && near(wave->xRange().max, right) &&
+                              wave->series().first().xStart + 20.47 > right,
+                          "resume with a fixed viewport");
+                    densityChecks();
+                });
+            });
+        });
+    }
+    void densityChecks() {
+        auto* page = navigate("dense");
+        auto* wave = page->findChild<Chart*>("lineChart");
+        auto* sampling = page->findChild<QCheckBox*>("lineSampling");
+        check(wave && sampling && sampling->isChecked(), "demo provides a million-point data set");
+        if (wave && sampling) {
+            QApplication::processEvents();
+            window->grab().save(reportPath + ".dense.png");
+            sampling->setChecked(false);
+            wave->grabFramebuffer();
+            sampling->setChecked(true);
+            wave->grabFramebuffer();
+            const auto reduced = wave->lastDrawStats();
+            const auto uploads = wave->dataUploadCount();
+            check(sampling->isVisible() && reduced.visibleSamples == 1048576 &&
+                      reduced.drawnSamples < reduced.visibleSamples && reduced.indexUploadBytes > 0,
+                  "dense display retains the full raw data with a reduced draw list");
+            sampling->setChecked(false);
+            wave->grabFramebuffer();
+            const auto full = wave->lastDrawStats();
+            check(full.drawnSamples == 1048576 && wave->dataUploadCount() == uploads,
+                  "switching back to full resolution reuses all samples");
+            sampling->setChecked(true);
+            wave->setXRange({1, 4});
+            wave->grabFramebuffer();
+            const auto zoom = wave->lastDrawStats();
+            check(zoom.visibleSamples > 0 && zoom.drawnSamples == zoom.visibleSamples && zoom.indexUploadBytes == 0,
+                  "zooming into the dense demo restores full detail");
+        }
+        linkChecks();
+        axisChecks();
+        galleryChecks();
+    }
+    void pulseControls(DemoPage* page) {
+        using PRPS = ProGraphics::PRPSChart;
+        auto* ps = page->findChild<PRPS*>();
+        auto* mode = page->findChild<QComboBox*>("pulseColorMode");
+        auto* width = page->findChild<QSpinBox*>("pulseLineWidth");
+        page->setOptionsVisible(true);
+        check(ps && mode && width && mode->isVisible() && width->isVisible(), "PRPS style controls");
+        if (!ps || !mode || !width) return;
+        check(ps->isAdaptiveLayoutEnabled() && ps->pulseColorMode() == PRPS::PulseColorMode::Classic,
+              "adaptive PRPS uses classic colors");
+        mode->setCurrentIndex(1);
+        width->setValue(3);
+        check(ps->isAdaptiveLayoutEnabled() && ps->pulseColorMode() == PRPS::PulseColorMode::Gradient &&
+              ps->pulseLineWidth() == 3, "PRPS style independent of layout");
+        mode->setCurrentIndex(0);
+        width->setValue(0);
+        check(ps->pulseColorMode() == PRPS::PulseColorMode::Classic && ps->pulseLineWidth() == 0,
+              "restore native PRPS strokes");
+    }
+    void galleryChecks() {
+        auto* filter = window->findChild<QLineEdit*>("filter");
+        filter->setText("PRPS");
+        check(entry("line")->isHidden() &&
+              !entry("live")->isHidden(), "filter examples by keyword");
+        filter->clear();
+        auto* rolling = navigate("stream");
+        rolling->findChild<QCheckBox*>("lineRunning")->setChecked(true);
+        auto* panels = navigate("panels");
+        const auto hiddenCount = lineDemoFeedStats(rolling).submitted;
+        window->grab().save(reportPath + ".panels.png");
+        auto* source = panels->findChild<QPushButton*>("showSource");
+        source->click();
+        auto* code = panels->findChild<QPlainTextEdit*>("sourceText");
+        check(code && code->isVisible() && code->toPlainText().contains("createPanelDemo"), "view bundled example source");
+        source->click();
+        auto* theme = window->findChild<QAbstractButton*>("switchTheme");
+        theme->click();
+        check(chart->theme() && chart->theme()->cursorA == ProGraphics::ChartTheme::dark().cursorA,
+              "theme switch also updates existing hidden pages");
+        pulseControls(navigate("live"));
+        QTimer::singleShot(500, this, [this, theme, hiddenCount, rolling] {
+            check(lineDemoFeedStats(rolling).submitted == hiddenCount, "hidden page stops submitting samples");
+            window->grab().save(reportPath + ".live.png");
+            theme->click();
+            pulseControls(navigate("offline"));
+            QTimer::singleShot(500, this, [this] {
+                window->grab().save(reportPath + ".offline.png");
+                auto* stress = navigate("stress");
+                auto* start = stress->findChild<QPushButton*>("startStress");
+                window->grab().save(reportPath + ".stress.png");
+                check(start && start->isVisible(), "embedded stress controls");
+                if (start) start->click();
+                check(start && !start->isEnabled(), "embedded stress starts");
+                const QSize original = window->size();
+                auto* stream = navigate("stream");
+                check(start && start->isEnabled(), "leaving stress stops the run");
+                check(!stream->findChild<QCheckBox*>("lineFollow")->isChecked(), "keep page settings on return");
+                window->resize(850, 560);
+                QApplication::processEvents();
+                check(window->findChild<QLineEdit*>("filter")->isVisible(), "small window keeps names and search");
+                stream->setOptionsVisible(true);
+                QApplication::processEvents();
+                check(!window->findChild<QLineEdit*>("filter")->isVisible(), "small window makes room for settings");
+                window->grab().save(reportPath + ".compact.png");
+                for (auto id : {"line", "stream", "dense", "panels", "live", "link", "axis", "offline", "stress"}) {
+                    auto* page = navigate(id);
+                    page->setOptionsVisible(true);
+                    QApplication::processEvents();
+                    const auto* card = page->findChild<QFrame*>("chartCard");
+                    auto* inspector = page->findChild<QScrollArea*>("inspector");
+                    check(card && inspector && card->width() >= card->minimumSizeHint().width() &&
+                          inspector->widget()->width() <= inspector->viewport()->width(),
+                          "compact controls fit " + QString(id));
+                    if (QString(id) == "live" || QString(id) == "dense")
+                        window->grab().save(reportPath + ".compact-" + id + ".png");
+                }
+                window->resize(original);
+                navigate("line");
+                finish();
+            });
+        });
+    }
+    void axisChecks() {
+        auto* demo = navigate("axis");
+        auto* c    = demo ? demo->findChild<Chart*>("axisChart") : nullptr;
+        check(c && c->isValid() && !c->accessibleName().isEmpty(),
+              "axis and annotation demo opens a native chart with accessible name");
+        if (!c)
+            return;
+        window->grab().save(reportPath + ".axes.png");
+        check(c->formatAxisValue(Qt::Horizontal, 7000) == "00:00:07.00" &&
+                  c->formatAxisValue(Qt::Vertical, .05) == "50 mV",
+              "elapsed time and millivolts use raw data coordinates");
+        const auto uploads = c->dataUploadCount();
+        const auto p = c->mapFromChart({5000, .05}).value(), q = c->mapFromChart({5000, .2}).value();
+        mouse(c, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        mouse(c, QEvent::MouseMove, q, Qt::NoButton, Qt::LeftButton);
+        mouse(c, QEvent::MouseButtonRelease, q, Qt::LeftButton, {});
+        check(c->annotations().size() == 2 && near(c->annotations().first().value, .2) && !c->canUndoView() &&
+                  c->dataUploadCount() == uploads,
+              "threshold drag follows logarithmic scale without panning or uploading data");
+        auto* save    = demo->findChild<QPushButton*>("saveView");
+        auto* restore = demo->findChild<QPushButton*>("restoreView");
+        auto* toggle  = demo->findChild<QCheckBox*>("axisLog");
+        if (save)
+            save->click();
+        const auto snapshot = c->saveViewState();
+        if (toggle)
+            toggle->click();
+        c->setAnnotations({});
+        if (restore)
+            restore->click();
+        check(toggle && toggle->isChecked() && c->saveViewState() == snapshot,
+              "view buttons restore scale, ranges, units and edited annotations");
+    }
+    void linkChecks() {
+        auto* demo = navigate("link");
+        auto* a    = demo ? demo->findChild<Chart*>("voltageChart") : nullptr;
+        auto* b    = demo ? demo->findChild<Chart*>("currentChart") : nullptr;
+        check(a && b && a->isValid() && b->isValid(), "linked measurement demo opens two native charts");
+        if (!a || !b)
+            return;
+        window->grab().save(reportPath + ".linked.png");
+        const auto frame         = a->grab().toImage();
+        const auto markerVisible = [&](int index, const QColor& color) {
+            const auto sample = a->cursor(index);
+            if (!sample)
+                return false;
+            const auto pos = a->mapFromChart({sample->x, sample->y});
+            // 在圆点下半部取样，避免只剩一段同色虚线时误判为可见。
+            return pos && coloredAt(frame, *pos + QPointF(1, 2), color, 0);
+        };
+        check(a->theme() && markerVisible(0, a->theme()->cursorA) && markerVisible(1, a->theme()->cursorB),
+              "measurement panel leaves both cursor markers visible");
+        const auto measurement = a->cursorMeasurement();
+        check(measurement && measurement->frequencyHz && near(*measurement->frequencyHz, 2000),
+              "a half millisecond interval reads 2000 Hz");
+        const auto y    = b->yRange();
+        const auto from = a->mapFromChart({1, -2}).value(), to = a->mapFromChart({3, 2}).value();
+        mouse(a, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        mouse(a, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        mouse(a, QEvent::MouseButtonRelease, to, Qt::LeftButton, {});
+        check(near(b->xRange().min, 1000) && near(b->xRange().max, 3000) && b->yRange() == y && !b->canUndoView() &&
+                  a->undoView() && near(b->xRange().max, 5000),
+              "linked box zoom converts milliseconds to microseconds and preserves amplitude");
+        mouse(b, QEvent::MouseMove, b->mapFromChart({1500, 0}).value(), Qt::NoButton, {});
+        check(a->crosshair() && near(a->crosshair()->position.x(), 1.5), "crosshair maps the same physical time");
     }
     void interact() {
         const double now=clock.nsecsElapsed()/1e6;
@@ -472,7 +743,6 @@ private:
         check(!paints.isEmpty() && !intervals.isEmpty(),phase+" has real paint and frame-swap observations");
     }
     void finish() {
-        chart->paintMeasured={};
         const auto& rendering=chart->renderDiagnostics();
         check(rendering.textCacheRebuilds>0 && rendering.textFallbackFrames==0,
               "coordinate text uses the GPU cache without painter fallback");
@@ -485,7 +755,7 @@ private:
         qInfo().noquote()<<"LineChart acceptance"<<(okay?"PASS":"FAIL")<<reportPath;
         QApplication::exit(okay?0:1);
     }
-    QWidget* window; DemoLineChart* chart=nullptr; QCheckBox* running=nullptr;
+    MainWindow* window; DemoLineChart* chart=nullptr; QCheckBox* running=nullptr;
     QString reportPath,phase; QElapsedTimer clock; QTimer interactions;
     bool okay=true,measuring=false; double lastFrame=0,lastPaint=0,lastAction=0,phaseStart=0; int step=0;
     Chart::Range preservedX,preservedY;
@@ -494,4 +764,4 @@ private:
     QJsonArray checks,phases,longFrames,slowPaints,slowActions,actionGaps,rateObservations,steadyViewChanges,nativeInputs; QJsonObject environment,feedCounts,viewportCounts;
 };
 }
-void startLineChartAcceptance(QWidget* demo,const QString& reportPath) { new Acceptance(demo,reportPath); }
+void startLineChartAcceptance(MainWindow* demo,const QString& reportPath) { new Acceptance(demo,reportPath); }

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "prographics/prographics_export.h"
 #include "camera.h"
+#include <QSize>
 #include <QTimer>
 
 namespace ProGraphics {
@@ -87,7 +88,7 @@ public:
   struct Parameters {
     float rotationSpeed{0.5f};      ///< 旋转速度系数
     float zoomSpeed{0.5f};          ///< 缩放速度系数
-    float panSpeed{0.01f};          ///< 平移速度系数
+    float panSpeed{0.01f};          ///< 未设置视口时，每像素平移的世界距离
     float momentumMultiplier{1.5f}; ///< 释放时的动量倍数
   };
 
@@ -116,6 +117,13 @@ public:
    * @param delta 滚轮增量
    */
   void handleWheel(float delta);
+
+  /// 设置逻辑视口后，右键以屏幕位移平移整幅图，渲染时使用 projectionMatrix()。
+  void setViewportSize(const QSize &size) { m_viewportSize = size; }
+  QMatrix4x4 projectionMatrix() const;
+  QPointF panOffset() const { return m_panOffset; } ///< 以视口宽高为单位，右下为正
+  void setPanOffset(const QPointF &offset) { m_panOffset = offset; }
+  void cancelMotion();
 
   // 状态控制
   void enable();
@@ -154,6 +162,9 @@ private:
   bool m_resumeMotion{false};
   QTimer m_updateTimer;
   QPoint m_lastMousePos;
+  QSize m_viewportSize;
+  QPointF m_panOffset;
+  bool m_panning{false};
   State m_state;
   Parameters m_params;
   ViewLimits m_viewLimits;

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "prographics/charts/chart_theme.h"
 #include "prographics/prographics_export.h"
 #include <QOpenGLBuffer>
 #include <QOpenGLFunctions>
@@ -10,8 +11,10 @@
 #include <qelapsedtimer.h>
 #include <array>
 #include <cstddef>
+#include <optional>
 
 namespace ProGraphics {
+  namespace detail { struct ReportRenderer; }
   /**
    * 专用于本库 QOpenGLWidget 的表面格式：OpenGL 4.1 Core、无多重采样（GL_POINTS 为矩形、开销低）。
    * 在图表构造函数中对此控件调用 setFormat(chartSurfaceFormat()) 即可，无需在 main 里 setDefaultFormat 连累整个进程。
@@ -25,6 +28,11 @@ namespace ProGraphics {
     explicit BaseGLWidget(QWidget *parent = nullptr);
 
     ~BaseGLWidget() override;
+
+    /// 在所属线程应用主题。未设置时保留旧版样式。无效主题返回 false，已有样式保持不变。
+    bool setTheme(const ChartTheme& theme);
+    /// 最近一次应用的主题，单独设置的轴样式不回写主题。
+    const std::optional<ChartTheme>& theme() const { return m_theme; }
 
     // 诊断开关不改变数据接收和统计，默认绘制全部层并启用文字缓存。
     struct RenderOptions {
@@ -71,7 +79,14 @@ namespace ProGraphics {
       m_renderDiagnostics = {};
     }
 
+  signals:
+    void themeChanged();
+
   protected:
+    virtual void applyTheme(const ChartTheme&) {}
+    void clearChart(const QColor& background);
+    double renderPixelRatio() const { return m_reportScale > 0 ? m_reportScale : devicePixelRatioF(); }
+
     enum class DiagnosticEvent { CoordinateConfig, CameraUpdate, AnimationUpdate, StaticSubmission, StaticUpload };
     void recordDiagnosticEvent(DiagnosticEvent event) {
       if (!m_renderProfiling) return;
@@ -129,6 +144,10 @@ namespace ProGraphics {
     QElapsedTimer m_timer;
 
   private:
+    friend struct detail::ReportRenderer;
+    QColor m_reportMatte;
+    double m_reportScale = 0;
+    std::optional<ChartTheme> m_theme;
     RenderOptions m_renderOptions;
     bool m_renderProfiling = false;
     FrameRenderMetrics m_frameRenderMetrics;

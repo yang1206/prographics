@@ -312,6 +312,8 @@ namespace ProGraphics {
     Camera camera() const { return m_camera; }
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
+
     // 同一帧的坐标、文字和图表数据共用一组矩阵，view 可包含图表的局部变换。
     struct ChartMatrices {
       QMatrix4x4 projection;
@@ -319,11 +321,15 @@ namespace ProGraphics {
     };
 
     void paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
+    void collectFittedLabels(QPainter& painter, const ChartMatrices& matrices, bool avoidLabelOverlap,
+                             QVector<TextRenderer::ScreenLabel>& labels) const;
     void paintCoordinateGeometry(const ChartMatrices &matrices);
     void paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
     const QColor& backgroundColor() const { return m_backgroundcolor; }
     Camera &viewCamera() { return m_camera; }
     const Camera &viewCamera() const { return m_camera; }
+    OrbitControls &viewControls() { return *m_controls; }
+    const OrbitControls &viewControls() const { return *m_controls; }
     // 视口或显示模式改变时只重新取景，显式重置时才恢复初始视角。
     virtual void adjustCameraForDisplayMode(int w, int h, bool reset);
 
@@ -420,6 +426,7 @@ namespace ProGraphics {
     std::unique_ptr<AxisTicks> m_tickSystem; ///< 刻度系统
     std::unique_ptr<CoordinateTextLayer> m_textLayer;
 
+    friend struct detail::ReportRenderer;
     QColor m_backgroundcolor{46, 59, 84}; ///< 背景颜色
 
     static const char *vertexShaderSource; ///< 顶点着色器源码

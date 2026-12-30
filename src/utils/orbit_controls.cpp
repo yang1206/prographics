@@ -29,6 +29,7 @@ void OrbitControls::disable() {
   if (!m_enabled)
     return;
   m_enabled = false;
+  m_panning = false;
   m_resumeMotion = m_updateTimer.isActive();
   stopMotion();
 }
@@ -43,10 +44,32 @@ void OrbitControls::enable() {
   }
 }
 
+QMatrix4x4 OrbitControls::projectionMatrix() const {
+  auto projection = m_camera->getProjectionMatrix();
+  if (!m_panOffset.isNull()) {
+    // 裁剪空间中加上位移乘以 w，透视除法后前后各层移动相同的像素数。
+    const auto w = projection.row(3);
+    projection.setRow(0, projection.row(0) + w * float(2 * m_panOffset.x()));
+    projection.setRow(1, projection.row(1) - w * float(2 * m_panOffset.y()));
+  }
+  return projection;
+}
+
+void OrbitControls::cancelMotion() {
+  stopMotion();
+  m_resumeMotion = false;
+  m_state = {};
+  m_panning = false;
+}
+
 void OrbitControls::handleMousePress(const QPoint &pos,
                                      Qt::MouseButton button) {
   if (!m_enabled || !isButtonEnabled(button))
     return;
+  if (button == Qt::RightButton) {
+    cancelMotion();
+    m_panning = true;
+  }
   m_lastMousePos = pos;
 }
 
@@ -57,11 +80,23 @@ void OrbitControls::handleMouseMove(const QPoint &pos,
 
   QPoint delta = pos - m_lastMousePos;
 
-  if (delta.manhattanLength() < 2) {
+  if (m_panning && (buttons & Qt::RightButton)) {
+    if (!m_buttonControls.rightEnabled || delta.isNull()) return;
+    m_lastMousePos = pos;
+    if (!m_viewportSize.isEmpty()) {
+      m_panOffset += QPointF(double(delta.x()) / m_viewportSize.width(),
+                             double(delta.y()) / m_viewportSize.height());
+    } else {
+      // 独立使用控制器时保留世界单位速度，方向取自实际轨道视图。
+      const auto view = m_camera->getViewMatrix();
+      m_camera->panOrbit((view.row(1).toVector3D() * delta.y() -
+                          view.row(0).toVector3D() * delta.x()) * m_params.panSpeed);
+    }
+    emit updated();
     return;
   }
 
-  if ((buttons & Qt::LeftButton) && m_buttonControls.leftEnabled) {
+  if ((buttons & Qt::LeftButton) && m_buttonControls.leftEnabled && delta.manhattanLength() >= 2) {
     // 轨道旋转
     float dx = delta.x() * m_params.rotationSpeed;
     float dy = delta.y() * m_params.rotationSpeed;
@@ -78,26 +113,10 @@ void OrbitControls::handleMouseMove(const QPoint &pos,
 
     m_state.rotationVelocity = QVector2D(dx, dy);
     m_camera->orbit(dx, dy);
+    m_lastMousePos = pos;
     emit updated();
-  } else if ((buttons & Qt::RightButton) && m_buttonControls.rightEnabled) {
-    // 平移
-    float dx = -delta.x() * m_params.panSpeed;
-    float dy = delta.y() * m_params.panSpeed;
-
-    QVector3D right = m_camera->getRight();
-    QVector3D up = m_camera->getUp();
-    QVector3D panDelta = right * dx + up * dy;
-
-    m_state.panVelocity = panDelta;
-
-    // 更新pivot point
-    QVector3D currentPivot = m_camera->getPivotPoint();
-    m_camera->setPivotPoint(currentPivot + panDelta);
-    emit updated();
+    startMotion();
   }
-
-  m_lastMousePos = pos;
-  startMotion();
 }
 
 void OrbitControls::handleMouseRelease(Qt::MouseButton button) {
@@ -107,7 +126,7 @@ void OrbitControls::handleMouseRelease(Qt::MouseButton button) {
   if (button == Qt::LeftButton) {
     m_state.rotationVelocity *= m_params.momentumMultiplier;
   } else if (button == Qt::RightButton) {
-    m_state.panVelocity *= m_params.momentumMultiplier;
+    m_panning = false;
   }
 }
 
@@ -153,14 +172,6 @@ void OrbitControls::updateMotion() {
     }
 
     m_camera->orbit(dx, dy);
-    needsUpdate = true;
-  }
-
-  // 更新平移
-  if (m_state.panVelocity.lengthSquared() > 0.0001f) {
-    m_state.panVelocity *= (1.0f - m_state.damping);
-    QVector3D currentPivot = m_camera->getPivotPoint();
-    m_camera->setPivotPoint(currentPivot + m_state.panVelocity);
     needsUpdate = true;
   }
 

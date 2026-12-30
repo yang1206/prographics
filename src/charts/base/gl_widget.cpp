@@ -1,4 +1,5 @@
 ﻿#include "prographics/charts/base/gl_widget.h"
+#include <QThread>
 
 namespace ProGraphics {
     QSurfaceFormat chartSurfaceFormat() {
@@ -24,6 +25,15 @@ namespace ProGraphics {
         makeCurrent();
         delete m_program;
         doneCurrent();
+    }
+
+    bool BaseGLWidget::setTheme(const ChartTheme& theme) {
+        if (QThread::currentThread() != thread() || !theme.isValid()) return false;
+        if (m_theme == theme) return true;
+        m_theme = theme;
+        applyTheme(*m_theme);
+        emit themeChanged();
+        return true;
     }
 
     void BaseGLWidget::initializeGL() {
@@ -61,6 +71,12 @@ namespace ProGraphics {
 
         initializeGLObjects();
         if (m_renderProfiling) m_renderDiagnostics.initializeCpuNs += initializeClock.nsecsElapsed();
+    }
+
+    void BaseGLWidget::clearChart(const QColor& background) {
+        const auto& fill = m_reportMatte.isValid() ? m_reportMatte : background;
+        glClearColor(fill.redF(), fill.greenF(), fill.blueF(), fill.alphaF());
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     }
 
     void BaseGLWidget::paintGL() {

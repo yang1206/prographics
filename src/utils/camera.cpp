@@ -59,6 +59,12 @@ namespace ProGraphics {
     updateOrbitPosition();
   }
 
+  void Camera::panOrbit(const QVector3D &delta) {
+    if (m_type != CameraType::Orbit) return;
+    m_position += delta;
+    m_pivotPoint += delta;
+  }
+
   void Camera::setTarget(const QVector3D &target) {
     if (m_type != CameraType::Follow)
       return;

@@ -3,15 +3,21 @@
 #include <QDialog>
 #include <memory>
 
+class DemoPage;
+DemoPage* createStressDemo();
+
 class StressTestDialog final : public QDialog {
+    Q_OBJECT
 public:
     explicit StressTestDialog(QWidget* parent = nullptr);
     ~StressTestDialog() override;
     void reject() override;
 
-    // 自动运行使用同一个测试流程，便于重复测试和脚本收集报告。
-    void startAutomatically(int warmupSeconds, int durationSeconds, const QString& csvPath,
-                            int presetIndex = 0, bool adaptive = false);
+    void startTest(int warmupSeconds, int durationSeconds, int presetIndex, bool adaptive);
+    bool saveReport(const QString& path) const;
+
+signals:
+    void testFinished(bool completed);
 
 private:
     struct Impl;

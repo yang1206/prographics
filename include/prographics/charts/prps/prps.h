@@ -7,6 +7,7 @@
 #include <QWaitCondition>
 #include "prographics/prographics_export.h"
 #include "prographics/charts/coordinate/coordinate3d.h"
+#include "prographics/charts/detail/amplitude_range.h"
 #include "prographics/charts/offline_data.h"
 #include "prographics/core/graphics/primitive2d.h"
 #include "prographics/utils/utils.h"
@@ -99,6 +100,11 @@ namespace ProGraphics {
       Adaptive ///< 自适应模式 - 在初始范围基础上智能调整
     };
 
+    enum class PulseColorMode : unsigned char {
+      Classic, ///< 按峰值着色，整根脉冲同色，低幅值半透明（默认）
+      Gradient ///< 从基线到峰值按高度渐变
+    };
+
     explicit PRPSChart(QWidget *parent = nullptr);
 
     ~PRPSChart() override;
@@ -106,11 +112,19 @@ namespace ProGraphics {
     /**
      * @brief 启用按视口宽高比取景的 PRPS 布局，默认关闭。
      *
-     * 相位轴随窗口延长，幅值刻度贴合后墙左边，周期刻度沿右侧底边排列。保留手动旋转与缩放，
-     * 关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
+     * 相位轴随窗口适度延长，超宽时两侧留白。幅值刻度贴合后墙左边，周期刻度沿右侧底边排列。
+     * 保留手动旋转与缩放，关闭后恢复原相机和标签配置。实时与静态模式共用此设置。
      */
     void setAdaptiveLayoutEnabled(bool enabled);
     bool isAdaptiveLayoutEnabled() const { return m_adaptiveLayout != nullptr; }
+
+    /// 脉冲样式独立于布局和主题，实时周期、静态快照及导出共用。
+    void setPulseColorMode(PulseColorMode mode);
+    PulseColorMode pulseColorMode() const { return m_pulseColorMode; }
+
+    /// 单位为物理像素。0 恢复原生线宽（实时最多 2，静态 1），忽略负值和非有限值。
+    void setPulseLineWidth(float pixels);
+    float pulseLineWidth() const { return m_pulseLineWidth; }
 
     // 快照可在工作线程 prepare；提交及图表查询在所属 GUI 线程调用。
     bool setStaticEvents(PRPSEventSnapshot::Ptr snapshot);
@@ -150,7 +164,7 @@ namespace ProGraphics {
     /**
      * @brief 获取当前量程模式
      */
-    RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_rangeMode; }
+    RangeMode getRangeMode() const { return m_dataMode == ChartDataMode::StaticSnapshot ? RangeMode::Fixed : m_range.mode(); }
 
     /**
      * @brief 获取当前显示范围
@@ -342,6 +356,7 @@ namespace ProGraphics {
     void rangeChanged(float min, float max);
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
     void initializeGLObjects() override;
 
     void paintGLObjects() override;
@@ -376,6 +391,9 @@ namespace ProGraphics {
       std::vector<float> amplitudes;
     };
 
+    friend struct detail::ReportRenderer;
+    void copyReportView(const PRPSChart& source);
+    ChartMatrices coordinateMatrices(const ChartMatrices& matrices) const;
     struct AdaptiveLayout;
     ChartMatrices eventMatrices(ChartMatrices matrices) const;
     QVector<AxisTicks::Tick> layoutTicks(char axis, bool withText) const;
@@ -405,15 +423,7 @@ namespace ProGraphics {
     float m_prpsScrollSpeed = 5.0f; ///< 每秒移动距离，等同于原来每 20ms 移动 0.1
     double m_playbackRate = 1.0; ///< 当前实例的滚动动画时间倍率
 
-    DynamicRange m_dynamicRange{-75.0f, -30.0f, DynamicRange::DynamicRangeConfig()};
-
-    RangeMode m_rangeMode = RangeMode::Fixed;
-    float m_fixedMin = -75.0f;
-    float m_fixedMax = -30.0f;
-    float m_configuredMin = -75.0f;
-    float m_configuredMax = -30.0f;
-    float m_displayMin = -75.0f;
-    float m_displayMax = -30.0f;
+    detail::AmplitudeRange<RangeMode> m_range;
 
     float m_phaseMin = PRPSConstants::PHASE_MIN;
     float m_phaseMax = PRPSConstants::PHASE_MAX;
@@ -424,6 +434,8 @@ namespace ProGraphics {
     bool m_paused = false; ///< 是否暂停动画
     bool m_acceptData = true; ///< 是否接受新数据
     bool m_animationVisible = false; ///< 由显示事件维护，也覆盖最小化时的自发隐藏
+    PulseColorMode m_pulseColorMode = PulseColorMode::Classic;
+    float m_pulseLineWidth = 0.0f;
 
     // ==================== 私有方法 ====================
 
@@ -448,13 +460,7 @@ namespace ProGraphics {
 
     void restoreRangeWindow();
 
-    void forceUpdateRange();
-
-    void updateRangeFromWindow();
-
     void applyCurrentRange(bool forceTicks = false);
-
-    void updateAxisTicks(float min, float max);
 
     void syncPhaseAmplitudePlaneDrawers();
 

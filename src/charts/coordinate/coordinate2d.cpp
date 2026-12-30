@@ -4,6 +4,7 @@
 
 #include "prographics/charts/coordinate/coordinate2d.h"
 #include "axis_name_reuse_p.h"
+#include "coordinate_theme_p.h"
 #include "core/renderer/coordinate_text_layer_p.h"
 #include "tick_reuse_p.h"
 
@@ -46,7 +47,26 @@ namespace ProGraphics {
     doneCurrent();
   }
 
-  void Coordinate2D::setupCamera() {
+  bool Coordinate2D::applyPlotRect() {
+    const QRectF plot = layoutPlotRect();
+    if (!plot.isValid()) return false;
+    // 将逻辑像素矩形反推到正交投影。数据、辅助线及选区继续共用 m_camera。
+    const float sx = m_config.size / plot.width(), sy = m_config.size / plot.height();
+    m_camera.setPosition({0, 0, 10});
+    m_camera.setOrthographicParams(-plot.left() * sx, (width() - plot.left()) * sx,
+                                  (plot.bottom() - height()) * sy, plot.bottom() * sy, .1f, 100.f);
+    invalidateCoordinateText();
+    return true;
+  }
+
+  void Coordinate2D::refreshPlotLayout() {
+    if (!applyPlotRect()) return;
+    refreshSelectionProjection();
+    update();
+  }
+
+  bool Coordinate2D::setupCamera() {
+    if (applyPlotRect()) return true;
     float size = m_config.size;
 
     // 计算实际显示区域（包含边距）
@@ -137,6 +157,7 @@ namespace ProGraphics {
       -displayHeight / 2, displayHeight / 2, // bottom, top
       0.1f, 100.0f // near, far
     );
+    return false;
   }
 
   bool Coordinate2D::initializeShaders() {
@@ -222,9 +243,7 @@ namespace ProGraphics {
     {
       auto timing = measureRenderStage(RenderStage::Geometry);
       glDisable(GL_SCISSOR_TEST);
-      glClearColor(m_backgroundcolor.redF(), m_backgroundcolor.greenF(), m_backgroundcolor.blueF(),
-                   m_backgroundcolor.alphaF());
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      clearChart(m_backgroundcolor);
       if (renderOptions().geometry) {
         glEnable(GL_BLEND);
         m_program->bind();
@@ -262,25 +281,35 @@ namespace ProGraphics {
     if(m_tickSystem) m_tickSystem->collect(painter,view,projection,width(),height(),labels);
   }
 
+  void Coordinate2D::applyTheme(const ChartTheme& theme) {
+    if (m_backgroundcolor != theme.background) setBackgroundColor(theme.background);
+    auto next = config();
+    if (detail::applyCoordinateTheme(next, theme)) setConfig(next);
+  }
+
   void Coordinate2D::setConfig(const Config &config) {
     recordDiagnosticEvent(DiagnosticEvent::CoordinateConfig);
     m_config = config;
-    setupCamera();
+    const bool pixelLayout = setupCamera();
     updateAxisSystem();
     updateGridSystem();
-    updateNameSystem();
-    updateTickSystem();
+    if (!pixelLayout) {
+      updateNameSystem();
+      updateTickSystem();
+    }
     refreshSelectionProjection();
     update();
   }
 
   void Coordinate2D::setSize(float size) {
     m_config.size = size;
-    setupCamera();
+    const bool pixelLayout = setupCamera();
     updateAxisSystem();
     updateGridSystem();
-    updateNameSystem();
-    updateTickSystem();
+    if (!pixelLayout) {
+      updateNameSystem();
+      updateTickSystem();
+    }
     refreshSelectionProjection();
     update();
   }
@@ -585,6 +614,7 @@ namespace ProGraphics {
       };
       if (m_config.ticks.x.customTicks) gridConfig.xy.positions1=positions(*m_config.ticks.x.customTicks);
       if (m_config.ticks.y.customTicks) gridConfig.xy.positions2=positions(*m_config.ticks.y.customTicks);
+      layoutGrid(gridConfig);
       //禁用XZ和YZ平面网格
       gridConfig.xz.visible = false;
       gridConfig.yz.visible = false;
@@ -594,6 +624,12 @@ namespace ProGraphics {
   }
 
   void Coordinate2D::updateNameSystem() {
+    if (applyPlotRect()) {
+      // 坐标单位也可能影响主刻度间隔。
+      updateGridSystem();
+      refreshSelectionProjection();
+      return;
+    }
     updateCoordinateLayout();
     if (!m_nameSystem) return;
 
@@ -618,6 +654,11 @@ namespace ProGraphics {
   }
 
   void Coordinate2D::updateTickSystem() {
+    if (applyPlotRect()) {
+      updateGridSystem();
+      refreshSelectionProjection();
+      return;
+    }
     updateCoordinateLayout();
     if (!m_tickSystem) return;
 

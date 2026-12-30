@@ -1,11 +1,10 @@
-#include "stress_test_dialog.h"
+﻿#include "stress_test_dialog.h"
+#include "demo_page.h"
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
-#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include <QDebug>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QGridLayout>
@@ -193,6 +192,7 @@ struct StressTestDialog::Impl {
     };
 
     StressTestDialog* owner;
+    DemoPage* page;
     QWidget* configuration = nullptr;
     QWidget* chartHost = nullptr;
     QGridLayout* chartGrid = nullptr;
@@ -213,19 +213,24 @@ struct StressTestDialog::Impl {
     quint64 delivered = 0, warmupDelivered = 0, maxBacklog = 0, sourceCursor = 0;
     quint64 finalExpected = 0;
     QString finalStatus, startedUtc, glVendor, glRenderer, glVersion;
-    bool hiddenAtStart = false, hiddenAtFinish = false, visibilityChanged = false, autoClose = false;
+    bool hiddenAtStart = false, hiddenAtFinish = false, visibilityChanged = false;
     int runRate = 50, runWarmup = 10, runDuration = 60, runBudget = 4;
     QStringList runConfigCsv;
     ProGraphics::BaseGLWidget::RenderOptions runRenderOptions;
     quint64 bankPayloadBytes = 0;
-    QString autoCsv;
     QSize previousMinimum, previousMaximum;
     ProcessSample initialProcess, previousProcess, currentProcess;
     qint64 previousProcessNs = 0;
     quint64 peakWorkingSet = 0;
     double peakCpuCores = 0, currentCpuCores = -1;
 
-    explicit Impl(StressTestDialog* dialog) : owner(dialog) {
+    explicit Impl(StressTestDialog* dialog) : owner(dialog), page(qobject_cast<DemoPage*>(dialog->parentWidget())) {
+        if (page) {
+            owner->setParent(page, Qt::Widget);
+            QObject::connect(page, &DemoPage::activeChanged, owner, [this](bool active) {
+                if (!active) finish("离开页面");
+            });
+        }
         buildUi();
         feedTimer.setInterval(5);
         feedTimer.setTimerType(Qt::PreciseTimer);
@@ -264,10 +269,20 @@ struct StressTestDialog::Impl {
         auto* root = new QVBoxLayout(owner);
         auto* hint = new QLabel("预热后计时；固定种子数据在计时前生成。目标速率追不上时显示缺口，不伪报吞吐量。", owner);
         hint->setWordWrap(true);
-        root->addWidget(hint);
+        if (page) {
+            root->setContentsMargins(0, 0, 0, 0);
+            hint->hide();
+        } else {
+            root->addWidget(hint);
+        }
 
-        configuration = new QGroupBox("负载配置", owner);
+        configuration = page ? new QWidget(owner) : new QGroupBox("负载配置", owner);
         auto* config = new QGridLayout(configuration);
+        if (page) {
+            page->section("负载配置");
+            config->setContentsMargins(0, 0, 0, 0);
+            config->setVerticalSpacing(8);
+        }
         preset = new QComboBox(configuration);
         preset->addItems({"日常负载", "稠密高压", "稳态复用", "量程变动"});
         kind = new QComboBox(configuration);
@@ -289,42 +304,53 @@ struct StressTestDialog::Impl {
         budget = spin(1, 20, 4);
         references = new QCheckBox("绘制参考线", configuration);
         references->setChecked(true);
-        const auto field = [&](int row, int column, const QString& text, QWidget* input) {
-            config->addWidget(new QLabel(text, configuration), row, column * 2);
-            config->addWidget(input, row, column * 2 + 1);
+        int fields = 0;
+        const auto field = [&](const QString& text, QWidget* input) {
+            auto* label = new QLabel(text, configuration);
+            label->setBuddy(input);
+            input->setAccessibleName(text);
+            if (page) {
+                config->addWidget(label, 2 * fields, 0);
+                config->addWidget(input, 2 * fields + 1, 0);
+            } else {
+                config->addWidget(label, fields / 5, 2 * (fields % 5));
+                config->addWidget(input, fields / 5, 2 * (fields % 5) + 1);
+            }
+            ++fields;
         };
-        field(0, 0, "预设", preset);
-        field(0, 1, "图表", kind);
-        field(0, 2, "通道数", channels);
-        field(0, 3, "相位点数", phases);
-        field(0, 4, "周期/秒/通道", rate);
-        field(1, 0, "数据类型", shape);
-        field(1, 1, "量程", range);
-        field(1, 2, "非底值概率 %", density);
-        field(1, 3, "预热秒数", warmup);
-        field(1, 4, "计时秒数", duration);
-        field(2, 0, "PRPS 线数", lines);
-        field(2, 1, "动画间隔 ms", animation);
-        field(2, 2, "随机种子", seed);
-        field(2, 3, "每次送入预算 ms", budget);
-        config->addWidget(references, 2, 8, 1, 2);
+        field("预设", preset);
+        field("图表", kind);
+        field("通道数", channels);
+        field("相位点数", phases);
+        field("周期/秒/通道", rate);
+        field("数据类型", shape);
+        field("量程", range);
+        field("非底值概率 %", density);
+        field("预热秒数", warmup);
+        field("计时秒数", duration);
+        field("PRPS 线数", lines);
+        field("动画间隔 ms", animation);
+        field("随机种子", seed);
+        field("每次送入预算 ms", budget);
         geometryLayer = new QCheckBox("绘制坐标网格", configuration);
         textLayer = new QCheckBox("绘制文字", configuration);
         dataLayer = new QCheckBox("绘制数据", configuration);
         textCache = new QCheckBox("启用文字缓存", configuration);
         for (auto* option : {geometryLayer, textLayer, dataLayer, textCache}) option->setChecked(true);
-        config->addWidget(geometryLayer, 3, 0, 1, 2);
-        config->addWidget(textLayer, 3, 2, 1, 2);
-        config->addWidget(dataLayer, 3, 4, 1, 2);
-        config->addWidget(textCache, 3, 6, 1, 2);
         adaptiveLayout = new QCheckBox("PRPS 自适应布局", configuration);
-        config->addWidget(adaptiveLayout, 3, 8, 1, 2);
+        int index = fields;
+        for (auto* option : {references, geometryLayer, textLayer, dataLayer, textCache, adaptiveLayout}) {
+            if (page) config->addWidget(option, index + fields, 0);
+            else config->addWidget(option, index / 5, 2 * (index % 5), 1, 2);
+            ++index;
+        }
         textCache->setToolTip("取消后使用原有文字绘制路径；保持其他配置相同，比较文字耗时、FPS 和界面延迟。");
         dataLayer->setToolTip("只关闭数据绘制，继续送入数据和更新统计；PRPD 延后到绘制时的统计重建仍执行。");
         rate->setToolTip("每通道每秒的周期数；组合模式下，同一个周期分别送入一张 PRPD 和一张 PRPS。");
         density->setToolTip("每个相位生成高于 -75 底值的概率；PRPD 仍统计底值，不能视为脉冲事件密度。");
         budget->setToolTip("GUI 线程每 5ms 尝试送入，单次最多 128 个周期。预算是软上限，一组通道更新不会中途打断。");
-        root->addWidget(configuration);
+        if (page) page->options->addWidget(configuration);
+        else root->addWidget(configuration);
 
         auto* actions = new QHBoxLayout;
         startButton = new QPushButton("开始测试", owner);
@@ -338,7 +364,13 @@ struct StressTestDialog::Impl {
         actions->addWidget(exportButton);
         actions->addWidget(hidden);
         actions->addStretch();
-        root->addLayout(actions);
+        if (page) {
+            startButton->setObjectName("startStress");
+            hidden->setText("仅送入数据");
+            page->tools->addLayout(actions);
+        } else {
+            root->addLayout(actions);
+        }
         status = new QLabel("就绪：建议先跑日常负载，再逐步增加通道、速率和数据密度。", owner);
         summary = new QLabel(owner);
         resources = new QLabel(owner);
@@ -356,7 +388,7 @@ struct StressTestDialog::Impl {
         table->setHorizontalHeaderLabels({"图表", "更新/秒", "更新 P95 ms", "更新 P99 ms", "绘制 FPS",
                                          "绘制 P95 ms", "绘制 P99 ms", "帧间隔 P99 ms", "绘制最大 ms",
                                          "坐标平均 ms", "文字平均 ms", "数据平均 ms", "参考线平均 ms"});
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table->horizontalHeader()->setSectionResizeMode(page ? QHeaderView::ResizeToContents : QHeaderView::Stretch);
         table->verticalHeader()->hide();
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setMaximumHeight(180);
@@ -365,7 +397,12 @@ struct StressTestDialog::Impl {
             "绘制 FPS 是 paintGL 调用率；绘制耗时为 CPU 提交时间，不含 GPU 完成等待。"
             "P95/P99 为有界直方图估计。稳态 PRPD 少重绘是正常现象；请用系统监视器另记 GPU 占用。", owner);
         note->setWordWrap(true);
-        root->addWidget(note);
+        if (page) {
+            page->tip->setText("切换页面将停止测试。绘制耗时只统计 CPU 提交时间。");
+            page->options->addWidget(note);
+        } else {
+            root->addWidget(note);
+        }
         QObject::connect(preset, QOverload<int>::of(&QComboBox::currentIndexChanged), owner,
                          [this](int index) { applyPreset(index); });
         QObject::connect(startButton, &QPushButton::clicked, owner, [this] { start(); });
@@ -374,12 +411,42 @@ struct StressTestDialog::Impl {
             const QString filename = QFileDialog::getSaveFileName(owner, "导出压力测试报告",
                 "prographics-stress-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".csv",
                 "CSV 文件 (*.csv)");
-            if (!filename.isEmpty() && !exportCsv(filename)) QMessageBox::warning(owner, "导出失败", "无法保存报告，请检查路径和文件占用。");
+            if (!filename.isEmpty() && !owner->saveReport(filename)) QMessageBox::warning(owner, "导出失败", "无法保存报告，请检查路径和文件占用。");
         });
         QObject::connect(hidden, &QCheckBox::toggled, owner, [this](bool checked) {
-            chartHost->setVisible(!checked);
+            chartHost->setVisible(!checked && (!page || !charts.empty()));
             if (state == State::Measuring) visibilityChanged = true;
         });
+        if (page) {
+            table->hide();
+
+            status->setText("本次测试");
+            auto* plan = new QLabel(owner);
+            auto font = plan->font();
+            font.setPixelSize(16);
+            plan->setFont(font);
+            plan->setWordWrap(true);
+            plan->setAlignment(Qt::AlignCenter);
+            root->insertWidget(1, plan, 1);
+            chartHost->hide();
+            const auto updatePlan = [this, plan] {
+                if (plan->isHidden()) return;
+                const int views = channels->value() * (kind->currentIndex() == 0 ? 2 : 1);
+                plan->setText(QString("%1   ·   %2 张图表\n\n%3 通道   ×   %4 周期/秒   ×   %5 相位点"
+                                      "\n\n预热 %6 秒，然后计时 %7 秒")
+                                  .arg(kind->currentText()).arg(views).arg(channels->value()).arg(rate->value())
+                                  .arg(phases->value()).arg(warmup->value()).arg(duration->value()));
+            };
+            for (auto* input : {channels, rate, phases, warmup, duration})
+                QObject::connect(input, &QSpinBox::valueChanged, owner, updatePlan);
+            QObject::connect(kind, &QComboBox::currentIndexChanged, owner, updatePlan);
+            QObject::connect(startButton, &QPushButton::clicked, owner, [this, plan] {
+                plan->hide();
+                table->show();
+            });
+            updatePlan();
+            return;
+        }
         const QRect available = owner->screen()->availableGeometry();
         owner->resize(std::min(1400, available.width() - 60), std::min(1000, available.height() - 60));
     }
@@ -467,6 +534,8 @@ struct StressTestDialog::Impl {
         if (range->currentIndex() == 0) chart->setFixedRange(-75.0f, -30.0f);
         else chart->setAdaptiveRange(-75.0f, -30.0f);
         chart->setMinimumSize(65, 55);
+        if (page && page->palette().window().color().lightness() < 128)
+            chart->setTheme(ProGraphics::ChartTheme::dark());
         chart->setRenderOptions(runRenderOptions);
         chart->onPaint = [this, index](qint64 ns, const ProGraphics::BaseGLWidget::FrameRenderMetrics& metrics) {
             if (state != State::Measuring) return;
@@ -527,7 +596,7 @@ struct StressTestDialog::Impl {
             QString::number(runRate), QString::number(runWarmup), QString::number(runDuration),
             QString::number(lines->value()), QString::number(animation->value()), QString::number(runBudget),
             references->isChecked() ? "是" : "否", adaptiveLayout->isChecked() ? "是" : "否"};
-        configuration->hide();
+        if (!page) configuration->hide();
         prepareBank();
         prepareCharts();
         measurementStartNs = -1;
@@ -547,7 +616,7 @@ struct StressTestDialog::Impl {
         exportButton->setEnabled(false);
         previousMinimum = owner->minimumSize();
         previousMaximum = owner->maximumSize();
-        owner->setFixedSize(owner->size());
+        if (!page) owner->setFixedSize(owner->size());
         state = State::Warming;
         clock.start();
         phaseStartNs = 0;
@@ -623,16 +692,16 @@ struct StressTestDialog::Impl {
         while (delivered < due && cycles < 128) {
             for (auto& chart : charts) {
                 const auto& source = bank[static_cast<size_t>(chart.channel)];
-                const auto& data = source[static_cast<size_t>(sourceCursor % source.size())];
+                const auto& samples = source[static_cast<size_t>(sourceCursor % source.size())];
                 if (state == State::Measuring) {
                     QElapsedTimer timer;
                     timer.start();
-                    if (chart.prpd) chart.prpd->addCycleData(data);
-                    else chart.prps->addCycleData(data);
+                    if (chart.prpd) chart.prpd->addCycleData(samples);
+                    else chart.prps->addCycleData(samples);
                     chart.updates.add(timer.nsecsElapsed());
                 } else {
-                    if (chart.prpd) chart.prpd->addCycleData(data);
-                    else chart.prps->addCycleData(data);
+                    if (chart.prpd) chart.prpd->addCycleData(samples);
+                    else chart.prps->addCycleData(samples);
                 }
             }
             ++delivered;
@@ -694,12 +763,7 @@ struct StressTestDialog::Impl {
         owner->setMaximumSize(previousMaximum);
         owner->setMinimumSize(previousMinimum);
         refresh();
-        if (autoClose) {
-            const bool ok = measurementStartNs >= 0 && exportCsv(autoCsv);
-            qInfo().noquote() << (ok ? "压力测试报告已保存：" + autoCsv : "压力测试未生成有效报告");
-            const int exitCode = ok && reason == "完成" ? 0 : 2;
-            QTimer::singleShot(0, owner, [exitCode] { QApplication::exit(exitCode); });
-        }
+        emit owner->testFinished(reason == "完成");
     }
 
     void refresh() {
@@ -804,20 +868,29 @@ StressTestDialog::StressTestDialog(QWidget* parent) : QDialog(parent), m_impl(st
 StressTestDialog::~StressTestDialog() = default;
 
 void StressTestDialog::reject() {
-    if (m_impl->autoClose && m_impl->state != Impl::State::Idle) {
+    if (!m_impl->page && m_impl->state != Impl::State::Idle) {
         m_impl->finish("取消");
         return;
     }
+    if (m_impl->page) return;
     QDialog::reject();
 }
 
-void StressTestDialog::startAutomatically(int warmupSeconds, int durationSeconds, const QString& csvPath,
-                                          int presetIndex, bool adaptive) {
+void StressTestDialog::startTest(int warmupSeconds, int durationSeconds, int presetIndex, bool adaptive) {
     m_impl->preset->setCurrentIndex(presetIndex);
     m_impl->adaptiveLayout->setChecked(adaptive);
     m_impl->warmup->setValue(warmupSeconds);
     m_impl->duration->setValue(durationSeconds);
-    m_impl->autoClose = true;
-    m_impl->autoCsv = csvPath;
     m_impl->start();
+}
+
+bool StressTestDialog::saveReport(const QString& path) const {
+    return m_impl->state == Impl::State::Idle && m_impl->measurementStartNs >= 0 && m_impl->exportCsv(path);
+}
+
+DemoPage* createStressDemo() {
+    auto* page = new DemoPage;
+    page->canvas->addWidget(new StressTestDialog(page), 1);
+    page->setOptionsVisible(true);
+    return page;
 }

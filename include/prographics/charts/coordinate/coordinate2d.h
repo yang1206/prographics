@@ -451,6 +451,13 @@ namespace ProGraphics {
     void selectionCleared();
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
+
+    /// 返回逻辑像素绘图区。空矩形沿用 displayMode 和世界坐标边距。
+    virtual QRectF layoutPlotRect() { return {}; }
+    virtual void layoutGrid(Grid::Config&) const {}
+    void refreshPlotLayout();
+
     /// 派生图表可按字体和逻辑像素安排坐标文字；默认沿用现有世界坐标布局。
     virtual void updateCoordinateLayout() {}
     virtual void collectCoordinateText(QPainter& painter,QVector<TextRenderer::ScreenLabel>& labels);
@@ -461,6 +468,14 @@ namespace ProGraphics {
     virtual bool canStartSelectionAt(const QPointF& widgetPosition) const;
     /// 自定义数据量程或投影更新后重投影已提交的选区。
     void refreshSelectionProjection();
+    void refreshSelectionProjection(bool force);
+    // 自定义非线性轴时，拾取和选区共用正反投影。保留原静态线性工具。
+    virtual QPointF dataToPlotPoint(const QPointF& p, const QRectF& plot, const QRectF& bounds) const {
+        return toWidget(p, plot, bounds);
+    }
+    virtual QPointF plotToDataPoint(const QPointF& p, const QRectF& plot, const QRectF& bounds) const {
+        return toData(p, plot, bounds);
+    }
 
     bool event(QEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;
@@ -512,7 +527,8 @@ namespace ProGraphics {
     /**
      * @brief 设置相机参数
      */
-    void setupCamera();
+    bool setupCamera();
+    bool applyPlotRect();
 
     QRectF selectionPlotRect() const;
     bool handleSelectionEvent(QEvent* event);
@@ -538,6 +554,7 @@ namespace ProGraphics {
     static const char *vertexShaderSource; ///< 顶点着色器源码
     static const char *fragmentShaderSource; ///< 片段着色器源码
 
+    friend struct detail::ReportRenderer;
     QColor m_backgroundcolor{46, 59, 84}; ///< 背景颜色
   };
 } // namespace ProGraphics

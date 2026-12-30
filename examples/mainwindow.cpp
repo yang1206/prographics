@@ -1,682 +1,353 @@
-#include "mainwindow.h"
-#include "stress_test_dialog.h"
-#include "offline_demo.h"
+﻿#include "mainwindow.h"
+#include <QApplication>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRandomGenerator>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QShortcut>
+#include <QStackedWidget>
+#include <QStyle>
+#include <QStyleHints>
+#include <QToolButton>
+#include <array>
+#include "demo_page.h"
 #include "line_chart_demo.h"
-#include <QSplitter>
-#include <QScrollArea>
-#include <QFrame>
-#include <QVector4D>
-#include <QDialog>
-#include <QSignalBlocker>
-#include <QGroupBox>
-#include <random>
-#include <cmath>
+#include "offline_demo.h"
+#include "phase_demo.h"
+#include "stress_test_dialog.h"
 
-MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_batchRemaining(0) {
-    setupUI();
-
-    m_statusTimer = new QTimer(this);
-    connect(m_statusTimer, &QTimer::timeout, this, &MainWindow::updateStatus);
-    m_statusTimer->start(100);
-
-    m_batchTimer = new QTimer(this);
-    connect(m_batchTimer, &QTimer::timeout, this, [this]() {
-        if (m_batchRemaining > 0) {
-            onGenerateData();
-            m_batchRemaining--;
-            if (m_batchRemaining == 0) {
-                m_batchTimer->stop();
-                m_generateButton->setEnabled(true);
+namespace {
+enum class Symbol { Brand, Wave, Stream, Density, Grid, Link, Axis, Pulse, Snapshot, Gauge, Day, Night };
+struct Entry {
+    const char* id;
+    const char* section;
+    const char* label;
+    const char* keywords;
+    const char* source;
+    Symbol      icon;
+};
+constexpr Entry entries[] = {
+    {"line", "波形分析", "多序列折线", "LineChart 曲线 波形 图例 等间隔", "line_chart_demo.cpp", Symbol::Wave},
+    {"stream", nullptr, "实时滚动", "LineChart 追加 环形 采集 缓存", "line_chart_demo.cpp", Symbol::Stream},
+    {"dense", nullptr, "百万点波形", "LineChart 性能 高密度 降采样 极值", "line_chart_demo.cpp", Symbol::Density},
+    {"panels", nullptr, "八通道子图", "LineChart 多面板 联动 通道", "panel_page.cpp", Symbol::Grid},
+    {"link", "交互测量", "联动测量", "LineChart 框选 缩放 十字光标 双游标 频率", "line_link_demo.cpp", Symbol::Link},
+    {"axis", nullptr, "坐标与标注", "LineChart 对数 时间轴 视图 阈值 单位", "line_axis_demo.cpp", Symbol::Axis},
+    {"live", "局部放电", "实时 PRPD / PRPS", "局放 自适应 量程 参考线", "phase_demo.cpp", Symbol::Pulse},
+    {"offline", nullptr, "离线快照", "PRPD PRPS 选区 相幅 序列 周期 局放", "offline_demo.cpp", Symbol::Snapshot},
+    {"stress", "开发工具", "性能压力测试", "PRPD PRPS 压测 FPS CSV", "stress_test_dialog.cpp", Symbol::Gauge}};
+// 固定图标栏宽度，留白包含在图标内，标题始终从同一列开始。
+constexpr int iconWidth  = 32;
+constexpr int iconHeight = 20;
+QIcon         symbol(Symbol s, QColor ink) {
+    const bool logo = s == Symbol::Brand;
+    const int  n    = logo ? 32 : iconHeight;
+    QPixmap    pix(iconWidth * 3, n * 3);
+    pix.setDevicePixelRatio(3);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.translate((iconWidth - n) / 2., 0);
+    if (logo) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#2963e8"));
+        p.drawRoundedRect(QRectF(0, 0, n, n), 8, 8);
+        p.translate(3, 3);
+        p.scale(1.3, 1.3);
+        ink = Qt::white;
+    }
+    p.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    const auto line = [&](QPolygonF pts) { p.drawPolyline(pts); };
+    switch (s) {
+        case Symbol::Brand:
+        case Symbol::Stream:
+            line({{2, 11}, {5, 11}, {8, 4}, {11.5, 16}, {14, 8}, {16, 11}, {18, 11}});
+            break;
+        case Symbol::Wave:
+            line({{2, 3}, {2, 17}, {18, 17}});
+            line({{5, 12}, {9, 7}, {12, 10}, {18, 4}});
+            break;
+        case Symbol::Density:
+            for (int i = 0; i < 7; ++i) {
+                const double h = std::array{2., 4., 7., 3., 6., 8., 3.}[i];
+                p.drawLine(QPointF(2.5 + i * 2.5, 10 - h), QPointF(2.5 + i * 2.5, 10 + h));
             }
+            break;
+        case Symbol::Grid:
+            for (int x : {2, 11})
+                for (int y : {2, 11})
+                    p.drawRoundedRect(x, y, 6, 6, 1, 1);
+            break;
+        case Symbol::Link:
+            p.drawEllipse(QPoint(10, 10), 6, 6);
+            p.drawLine(1, 10, 6, 10);
+            p.drawLine(14, 10, 19, 10);
+            p.drawLine(10, 1, 10, 6);
+            p.drawLine(10, 14, 10, 19);
+            p.drawPoint(10, 10);
+            break;
+        case Symbol::Axis:
+            line({{2, 2}, {2, 17}, {18, 17}});
+            line({{6, 5}, {17, 5}, {17, 11}, {13, 11}, {10, 14}, {10, 11}, {6, 11}, {6, 5}});
+            break;
+        case Symbol::Pulse:
+            line({{2, 6}, {10, 2}, {18, 6}, {18, 14}, {10, 18}, {2, 14}, {2, 6}, {10, 10}, {18, 6}});
+            p.drawLine(10, 10, 10, 18);
+            break;
+        case Symbol::Snapshot:
+            p.drawRoundedRect(2, 3, 16, 14, 2, 2);
+            p.drawEllipse(QPointF(13.5, 7), 1.2, 1.2);
+            line({{3, 14}, {7, 9}, {11, 13}, {14, 11}, {17, 14}});
+            break;
+        case Symbol::Gauge:
+            p.drawArc(2, 3, 16, 16, -30 * 16, 240 * 16);
+            p.drawLine(10, 12, 14, 7);
+            p.drawLine(6, 16, 14, 16);
+            break;
+        case Symbol::Day:
+            p.drawEllipse(QPoint(10, 10), 4, 4);
+            p.translate(10, 10);
+            for (int i = 0; i < 8; ++i) {
+                p.drawLine(0, -7, 0, -9);
+                p.rotate(45);
+            }
+            break;
+        case Symbol::Night: {
+            QPainterPath moon;
+            moon.moveTo(10, 2);
+            moon.cubicTo(0, 3, 0, 18, 11, 18);
+            moon.quadTo(16, 18, 18, 12);
+            moon.cubicTo(11, 15, 6, 7, 10, 2);
+            p.drawPath(moon);
+            break;
         }
-    });
-
-    onResetAll();
+    }
+    p.end();
+    return QIcon(pix);
+}
+QToolButton* navigationButton() {
+    auto* button = new QToolButton;
+    button->setAutoRaise(true);
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    button->setIconSize({iconWidth, iconHeight});
+    button->setMinimumHeight(36);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    return button;
 }
 
-void MainWindow::setupUI() {
-    QWidget *central = new QWidget();
+DemoPage* makePage(const QString& id, quint32 seed) {
+    if (id == "live")
+        return new PhaseDemo;
+    if (id == "offline")
+        return createOfflineDemo();
+    if (id == "link")
+        return createLineLinkDemo();
+    if (id == "axis")
+        return createLineAxisDemo();
+    if (id == "panels")
+        return createPanelDemo();
+    if (id == "stress")
+        return createStressDemo();
+    const auto kind = id == "stream" ? LineScene::Stream : id == "dense" ? LineScene::Dense : LineScene::Basic;
+    return createLineChartDemo(kind, seed);
+}
+} // namespace
+
+MainWindow::MainWindow() : MainWindow("stream", QRandomGenerator::global()->generate()) {}
+
+MainWindow::MainWindow(const QString& firstPage, quint32 waveformSeed) : seed(waveformSeed) {
+    setObjectName("gallery");
+    setWindowTitle("ProGraphics · 工业图表示例");
+    setWindowIcon(symbol(Symbol::Brand, Qt::white));
+    setMinimumSize(850, 560);
+    auto* central = new QWidget;
+    central->setObjectName("workspace");
     setCentralWidget(central);
-
-    QHBoxLayout *mainLayout = new QHBoxLayout(central);
-
-    QScrollArea *scrollArea = new QScrollArea();
-    scrollArea->setWidgetResizable(true);
-    scrollArea->setMaximumWidth(320);
-
-    QWidget *controlWidget = new QWidget();
-    QVBoxLayout *controlLayout = new QVBoxLayout(controlWidget);
-    controlLayout->setSpacing(8);
-
-    auto* lineDemoBtn = new QPushButton(QStringLiteral("折线图示例"));
-    controlLayout->addWidget(lineDemoBtn);
-    connect(lineDemoBtn, &QPushButton::clicked, this, [this] {
-        auto* dialog = new QDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        auto* demo = createLineChartDemo();
-        dialog->setWindowTitle(demo->windowTitle()); dialog->resize(1200, 760);
-        auto* layout = new QVBoxLayout(dialog); layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(demo); dialog->show();
-    });
-
-    auto* offlineDemoBtn = new QPushButton(QStringLiteral("离线示例"));
-    controlLayout->addWidget(offlineDemoBtn);
-    connect(offlineDemoBtn, &QPushButton::clicked, this, [this] {
-        auto* dialog = new QDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        auto* demo = createOfflineDemo();
-        dialog->setWindowTitle(demo->windowTitle());
-        dialog->resize(1280, 700);
-        auto* layout = new QVBoxLayout(dialog);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(demo);
-        dialog->show();
-    });
-
-    // ==================== 数据生成 ====================
-    QGroupBox *dataGroup = new QGroupBox("数据生成");
-    QGridLayout *dataLayout = new QGridLayout(dataGroup);
-
-    dataLayout->addWidget(new QLabel("数据范围:"), 0, 0);
-    QHBoxLayout *dataRangeLayout = new QHBoxLayout();
-    dataRangeLayout->setSpacing(4);
-    m_dataMinSpin = new QDoubleSpinBox();
-    m_dataMinSpin->setRange(-10000, 10000);
-    m_dataMinSpin->setValue(-60);
-    dataRangeLayout->addWidget(m_dataMinSpin);
-    dataRangeLayout->addWidget(new QLabel("~"));
-    m_dataMaxSpin = new QDoubleSpinBox();
-    m_dataMaxSpin->setRange(-10000, 10000);
-    m_dataMaxSpin->setValue(-40);
-    dataRangeLayout->addWidget(m_dataMaxSpin);
-    dataLayout->addLayout(dataRangeLayout, 0, 1);
-
-    m_generateButton = new QPushButton("1 帧");
-    QPushButton *gen10Button = new QPushButton("10 帧");
-    QPushButton *gen50Button = new QPushButton("50 帧");
-    QPushButton *gen100Button = new QPushButton("100 帧");
-
-    QHBoxLayout *genBtnLayout = new QHBoxLayout();
-    genBtnLayout->setSpacing(4);
-    genBtnLayout->addWidget(m_generateButton);
-    genBtnLayout->addWidget(gen10Button);
-    genBtnLayout->addWidget(gen50Button);
-    genBtnLayout->addWidget(gen100Button);
-    dataLayout->addLayout(genBtnLayout, 1, 0, 1, 2);
-
-    connect(m_generateButton, &QPushButton::clicked, this, &MainWindow::onGenerateData);
-    connect(gen10Button, &QPushButton::clicked, this, [this]() { onGenerateBatch(10); });
-    connect(gen50Button, &QPushButton::clicked, this, [this]() { onGenerateBatch(50); });
-    connect(gen100Button, &QPushButton::clicked, this, [this]() { onGenerateBatch(100); });
-
-    // ==================== 全局暂停控制 ====================
-    QGroupBox *pauseControlGroup = new QGroupBox("暂停控制");
-    QVBoxLayout *pauseControlLayout = new QVBoxLayout(pauseControlGroup);
-
-    m_globalPauseButton = new QPushButton("全部暂停");
-    m_globalPauseStatusLabel = new QLabel();
-    m_globalPauseStatusLabel->setWordWrap(true);
-    m_globalPauseStatusLabel->setStyleSheet("QLabel { color: #666; font-size: 11px; }");
-    m_globalPauseStatusLabel->setText("当前状态：运行中\nPRPS: 滚动更新\nPRPD: 统计累积\n新数据正常接收");
-
-    pauseControlLayout->addWidget(m_globalPauseButton);
-    pauseControlLayout->addWidget(m_globalPauseStatusLabel);
-
-    connect(m_globalPauseButton, &QPushButton::clicked, this, &MainWindow::onGlobalPauseClicked);
-
-    // ==================== 幅值参考线（PRPD + PRPS 共用）====================
-    QGroupBox *refLinesGroup = new QGroupBox("幅值参考线（PRPD / PRPS）");
-    QVBoxLayout *refLinesOuter = new QVBoxLayout(refLinesGroup);
-    QLabel *refLinesHint = new QLabel(
-        "同一套参数同时下发：PRPD 用 AmplitudeLine + setAmplitudeLines；\n"
-        "PRPS 用 PhaseAmplitudePlaneLine + setPhaseAmplitudePlaneLines。\n"
-        "两侧均与有无实时数据无关；PRPS 的画在坐标轴/XY 网格所在平面（局部 z=0）。");
-    refLinesHint->setWordWrap(true);
-    refLinesHint->setStyleSheet("QLabel { color: #666; font-size: 11px; }");
-    refLinesOuter->addWidget(refLinesHint);
-
-    m_refLinesEnabledCheck = new QCheckBox("启用");
-    m_refLinesEnabledCheck->setChecked(true);
-    refLinesOuter->addWidget(m_refLinesEnabledCheck);
-
-    auto setupAmpSpin = [](QDoubleSpinBox *s, double lo, double hi, double step, int decimals) {
-        s->setRange(lo, hi);
-        s->setSingleStep(step);
-        s->setDecimals(decimals);
-    };
-
-    QGridLayout *refGrid = new QGridLayout();
-    refGrid->setHorizontalSpacing(6);
-    refGrid->setVerticalSpacing(4);
-
-    m_refLine1VisibleCheck = new QCheckBox("线1");
-    m_refLine1VisibleCheck->setChecked(true);
-    m_refLine1AmpSpin = new QDoubleSpinBox();
-    setupAmpSpin(m_refLine1AmpSpin, -10000.0, 10000.0, 0.5, 2);
-    m_refLine1AmpSpin->setValue(-35.0);
-    m_refLine1WidthSpin = new QDoubleSpinBox();
-    setupAmpSpin(m_refLine1WidthSpin, 0.5, 16.0, 0.5, 1);
-    m_refLine1WidthSpin->setValue(2.5);
-    refGrid->addWidget(m_refLine1VisibleCheck, 0, 0);
-    refGrid->addWidget(new QLabel("幅值"), 0, 1);
-    refGrid->addWidget(m_refLine1AmpSpin, 0, 2);
-    refGrid->addWidget(new QLabel("线宽"), 0, 3);
-    refGrid->addWidget(m_refLine1WidthSpin, 0, 4);
-
-    m_refLine2VisibleCheck = new QCheckBox("线2");
-    m_refLine2VisibleCheck->setChecked(true);
-    m_refLine2AmpSpin = new QDoubleSpinBox();
-    setupAmpSpin(m_refLine2AmpSpin, -10000.0, 10000.0, 0.5, 2);
-    m_refLine2AmpSpin->setValue(-50.0);
-    m_refLine2WidthSpin = new QDoubleSpinBox();
-    setupAmpSpin(m_refLine2WidthSpin, 0.5, 16.0, 0.5, 1);
-    m_refLine2WidthSpin->setValue(2.0);
-    refGrid->addWidget(m_refLine2VisibleCheck, 1, 0);
-    refGrid->addWidget(new QLabel("幅值"), 1, 1);
-    refGrid->addWidget(m_refLine2AmpSpin, 1, 2);
-    refGrid->addWidget(new QLabel("线宽"), 1, 3);
-    refGrid->addWidget(m_refLine2WidthSpin, 1, 4);
-
-    QLabel *colorHint =
-            new QLabel("示例：线1 红 / 线2 橙（业务可自行配色）。");
-    colorHint->setWordWrap(true);
-    colorHint->setStyleSheet("QLabel { color: #666; font-size: 10px; }");
-    refLinesOuter->addLayout(refGrid);
-    refLinesOuter->addWidget(colorHint);
-
-    auto bindRefLineInputs = [this] { syncSharedAmplitudeReferenceLines(); };
-    connect(m_refLinesEnabledCheck, &QCheckBox::toggled, this, [this](bool on) {
-        const bool en = on;
-        m_refLine1VisibleCheck->setEnabled(en);
-        m_refLine1AmpSpin->setEnabled(en);
-        m_refLine1WidthSpin->setEnabled(en);
-        m_refLine2VisibleCheck->setEnabled(en);
-        m_refLine2AmpSpin->setEnabled(en);
-        m_refLine2WidthSpin->setEnabled(en);
-        syncSharedAmplitudeReferenceLines();
-    });
-    connect(m_refLine1VisibleCheck, &QCheckBox::toggled, this, bindRefLineInputs);
-    connect(m_refLine2VisibleCheck, &QCheckBox::toggled, this, bindRefLineInputs);
-    connect(m_refLine1AmpSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            bindRefLineInputs);
-    connect(m_refLine1WidthSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            bindRefLineInputs);
-    connect(m_refLine2AmpSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            bindRefLineInputs);
-    connect(m_refLine2WidthSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            bindRefLineInputs);
-
-    // ==================== 量程模式 ====================
-    QGroupBox *modeGroup = new QGroupBox("量程模式");
-    QVBoxLayout *modeLayout = new QVBoxLayout(modeGroup);
-
-    m_rangeModeCombo = new QComboBox();
-    m_rangeModeCombo->addItem("固定模式 (Fixed)");
-    m_rangeModeCombo->addItem("自动模式 (Auto)");
-    m_rangeModeCombo->addItem("自适应模式 (Adaptive)");
-    modeLayout->addWidget(m_rangeModeCombo);
-
-    m_modeDescLabel = new QLabel();
-    m_modeDescLabel->setWordWrap(true);
-    m_modeDescLabel->setStyleSheet("QLabel { color: #666; font-size: 11px; padding: 4px; }");
-    modeLayout->addWidget(m_modeDescLabel);
-
-    connect(m_rangeModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &MainWindow::onRangeModeChanged);
-
-    // ==================== 范围设置 ====================
-    QGroupBox *rangeGroup = new QGroupBox("范围设置");
-    QGridLayout *rangeLayout = new QGridLayout(rangeGroup);
-
-    rangeLayout->addWidget(new QLabel("显示范围:"), 0, 0);
-    QHBoxLayout *rangeInputLayout = new QHBoxLayout();
-    rangeInputLayout->setSpacing(4);
-    m_rangeMinSpin = new QDoubleSpinBox();
-    m_rangeMinSpin->setRange(-10000, 10000);
-    m_rangeMinSpin->setValue(-75);
-    rangeInputLayout->addWidget(m_rangeMinSpin);
-    rangeInputLayout->addWidget(new QLabel("~"));
-    m_rangeMaxSpin = new QDoubleSpinBox();
-    m_rangeMaxSpin->setRange(-10000, 10000);
-    m_rangeMaxSpin->setValue(-30);
-    rangeInputLayout->addWidget(m_rangeMaxSpin);
-    rangeLayout->addLayout(rangeInputLayout, 0, 1);
-
-    QPushButton *applyRangeBtn = new QPushButton("应用");
-    rangeLayout->addWidget(applyRangeBtn, 1, 0, 1, 2);
-    connect(applyRangeBtn, &QPushButton::clicked, this, &MainWindow::onApplyRange);
-
-    // ==================== 动态量程配置 ====================
-    m_dynamicConfigWidget = new QWidget();
-    QVBoxLayout *dynamicLayout = new QVBoxLayout(m_dynamicConfigWidget);
-    dynamicLayout->setContentsMargins(0, 0, 0, 0);
-
-    QGroupBox *dynamicGroup = new QGroupBox("动态量程参数");
-    QGridLayout *configLayout = new QGridLayout(dynamicGroup);
-
-    configLayout->addWidget(new QLabel("缓冲比例:"), 0, 0);
-    m_bufferRatioSpin = new QDoubleSpinBox();
-    m_bufferRatioSpin->setRange(0.0, 1.0);
-    m_bufferRatioSpin->setValue(0.3);
-    m_bufferRatioSpin->setSingleStep(0.05);
-    m_bufferRatioSpin->setDecimals(2);
-    configLayout->addWidget(m_bufferRatioSpin, 0, 1);
-
-    configLayout->addWidget(new QLabel("收缩等待:"), 1, 0);
-    m_shrinkDelaySpin = new QSpinBox();
-    m_shrinkDelaySpin->setRange(0, 3600000);
-    m_shrinkDelaySpin->setValue(3000);
-    m_shrinkDelaySpin->setSingleStep(500);
-    m_shrinkDelaySpin->setSuffix(" ms");
-    m_shrinkDelaySpin->setToolTip("历史高值退出保留窗口后，候选量程持续满足收缩条件的等待时间。");
-    configLayout->addWidget(m_shrinkDelaySpin, 1, 1);
-
-    configLayout->addWidget(new QLabel("收缩跨度比例:"), 2, 0);
-    m_recoveryRatioSpin = new QDoubleSpinBox();
-    m_recoveryRatioSpin->setRange(0.1, 1.0);
-    m_recoveryRatioSpin->setValue(0.8);
-    m_recoveryRatioSpin->setSingleStep(0.1);
-    m_recoveryRatioSpin->setDecimals(1);
-    m_recoveryRatioSpin->setToolTip("候选跨度不大于当前跨度乘以该比例时，开始收缩等待。");
-    configLayout->addWidget(m_recoveryRatioSpin, 2, 1);
-
-    m_enableRecoveryCheck = new QCheckBox("允许自动收缩");
-    m_enableRecoveryCheck->setChecked(true);
-    configLayout->addWidget(m_enableRecoveryCheck, 3, 0, 1, 2);
-
-    dynamicLayout->addWidget(dynamicGroup);
-
-    // ==================== 硬限制 ====================
-    QGroupBox *hardLimitGroup = new QGroupBox("硬限制（防异常数据）");
-    QGridLayout *hardLayout = new QGridLayout(hardLimitGroup);
-
-    m_enableHardLimitsCheck = new QCheckBox("启用");
-    hardLayout->addWidget(m_enableHardLimitsCheck, 0, 0);
-
-    QHBoxLayout *hardRangeLayout = new QHBoxLayout();
-    hardRangeLayout->setSpacing(4);
-    m_hardLimitMinSpin = new QDoubleSpinBox();
-    m_hardLimitMinSpin->setRange(-10000, 10000);
-    m_hardLimitMinSpin->setValue(-200);
-    m_hardLimitMinSpin->setEnabled(false);
-    hardRangeLayout->addWidget(m_hardLimitMinSpin);
-    hardRangeLayout->addWidget(new QLabel("~"));
-    m_hardLimitMaxSpin = new QDoubleSpinBox();
-    m_hardLimitMaxSpin->setRange(-10000, 10000);
-    m_hardLimitMaxSpin->setValue(100);
-    m_hardLimitMaxSpin->setEnabled(false);
-    hardRangeLayout->addWidget(m_hardLimitMaxSpin);
-    hardLayout->addLayout(hardRangeLayout, 0, 1);
-
-    connect(m_enableHardLimitsCheck, &QCheckBox::toggled, this, [this](bool checked) {
-        m_hardLimitMinSpin->setEnabled(checked);
-        m_hardLimitMaxSpin->setEnabled(checked);
-        m_prpdChart->setHardLimits(m_hardLimitMinSpin->value(), m_hardLimitMaxSpin->value(), checked);
-        m_prpsChart->setHardLimits(m_hardLimitMinSpin->value(), m_hardLimitMaxSpin->value(), checked);
-    });
-
-    // ==================== 操作按钮 ====================
-    QHBoxLayout *actionLayout = new QHBoxLayout();
-    QPushButton *resetBtn = new QPushButton("重置");
-    QPushButton *clearBtn = new QPushButton("清空数据");
-    actionLayout->addWidget(resetBtn);
-    actionLayout->addWidget(clearBtn);
-
-    connect(resetBtn, &QPushButton::clicked, this, &MainWindow::onResetAll);
-    connect(clearBtn, &QPushButton::clicked, this, [this]() {
-        m_prpdChart->resetData();
-        m_prpsChart->resetData();
-    });
-
-    // ==================== 测试按钮 ====================
-    QGroupBox *testGroup = new QGroupBox("调试工具");
-    QVBoxLayout *testLayout = new QVBoxLayout(testGroup);
-
-    QPushButton *testDialogBtn = new QPushButton("测试 QDialog");
-    testLayout->addWidget(testDialogBtn);
-
-    connect(testDialogBtn, &QPushButton::clicked, this, &MainWindow::onTestDialog);
-    auto* stressTestBtn = new QPushButton("性能压力测试");
-    testLayout->addWidget(stressTestBtn);
-    connect(stressTestBtn, &QPushButton::clicked, this, &MainWindow::onStressTest);
-
-    // ==================== 状态显示 ====================
-    QGroupBox *statusGroup = new QGroupBox("当前状态");
-    QVBoxLayout *statusLayout = new QVBoxLayout(statusGroup);
-    m_statusLabel = new QLabel();
-    m_statusLabel->setWordWrap(true);
-    m_statusLabel->setStyleSheet("QLabel { font-family: monospace; font-size: 11px; }");
-    statusLayout->addWidget(m_statusLabel);
-
-    // 组装控制面板
-    m_prpsAdaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"));
-    m_prpsAdaptiveLayoutCheck->setToolTip(QStringLiteral("调整窗口宽度或拖动图表之间的分隔条，观察相位轴的变化。取消勾选可对比原布局。"));
-    controlLayout->addWidget(m_prpsAdaptiveLayoutCheck);
-    controlLayout->addWidget(dataGroup);
-    controlLayout->addWidget(pauseControlGroup);
-    controlLayout->addWidget(refLinesGroup);
-    controlLayout->addWidget(modeGroup);
-    controlLayout->addWidget(rangeGroup);
-    controlLayout->addWidget(m_dynamicConfigWidget);
-    controlLayout->addWidget(hardLimitGroup);
-    controlLayout->addLayout(actionLayout);
-    controlLayout->addWidget(testGroup);
-    controlLayout->addWidget(statusGroup);
-    controlLayout->addStretch();
-
-    scrollArea->setWidget(controlWidget);
-
-    // 图表区域
-    m_prpsChart = new ProGraphics::PRPSChart(central);
-    m_prpdChart = new ProGraphics::PRPDChart(central);
-    connect(m_prpsAdaptiveLayoutCheck, &QCheckBox::toggled,
-            m_prpsChart, &ProGraphics::PRPSChart::setAdaptiveLayoutEnabled);
-
-    m_prpdChart->setAmplitudeReferenceLinesDraggable(true);
-    const auto syncRefSpinsFromPrpdDrag = [this](int idx, float amp) {
-        if (!m_refLinesEnabledCheck || !m_refLinesEnabledCheck->isChecked()) {
-            return;
+    auto* root = new QHBoxLayout(central);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    sidebar = new QWidget;
+    sidebar->setBackgroundRole(QPalette::Base);
+    sidebar->setAutoFillBackground(true);
+    root->addWidget(sidebar);
+    auto* rail = new QVBoxLayout(sidebar);
+    rail->setContentsMargins(12, 13, 12, 12);
+    rail->setSpacing(8);
+    brand = navigationButton();
+    brand->setIcon(windowIcon());
+    QFont logoFont = brand->font();
+    logoFont.setPixelSize(17);
+    logoFont.setWeight(QFont::DemiBold);
+    brand->setFont(logoFont);
+    brand->setIconSize({32, 32});
+    brand->setObjectName("brand");
+    brand->setFocusPolicy(Qt::NoFocus);
+    brand->setToolTip("ProGraphics · 返回实时滚动");
+    connect(brand, &QToolButton::clicked, this, [this] { openPage("stream"); });
+    rail->addWidget(brand);
+    search = new QLineEdit;
+    search->setObjectName("filter");
+    search->setMinimumHeight(30);
+    search->setTextMargins(5, 0, 5, 0);
+    search->setClearButtonEnabled(true);
+    search->setAccessibleName("搜索示例");
+    search->setPlaceholderText("搜索示例");
+    search->setToolTip("搜索示例 (Ctrl+F)");
+    rail->addWidget(search);
+    navigation = new QListWidget;
+    navigation->setObjectName("navigation");
+    navigation->setFrameShape(QFrame::NoFrame);
+    navigation->setIconSize({iconWidth, iconHeight});
+    navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigation->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    navigation->setSelectionMode(QAbstractItemView::SingleSelection);
+    navigation->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    for (const auto& e : entries) {
+        if (e.section) {
+            auto* heading = new QListWidgetItem(QString::fromUtf8(e.section), navigation);
+            heading->setFlags(Qt::NoItemFlags);
+            heading->setSizeHint({0, 36});
+            auto font = navigation->font();
+            font.setWeight(QFont::DemiBold);
+            font.setPixelSize(12);
+            heading->setFont(font);
+            headings.append(heading);
         }
-        if (idx == 0) {
-            const QSignalBlocker b(m_refLine1AmpSpin);
-            m_refLine1AmpSpin->setValue(static_cast<double>(amp));
-        } else if (idx == 1) {
-            const QSignalBlocker b(m_refLine2AmpSpin);
-            m_refLine2AmpSpin->setValue(static_cast<double>(amp));
-        }
-        syncSharedAmplitudeReferenceLines();
+        auto* item = new QListWidgetItem(navigation);
+        item->setData(Qt::UserRole, QString::fromLatin1(e.id));
+        item->setData(Qt::AccessibleTextRole, QString::fromUtf8(e.label));
+        item->setToolTip(QString::fromUtf8(e.label));
+        item->setSizeHint({0, 38});
+        items.insert(e.id, item);
+    }
+    emptySearch = new QListWidgetItem("没有匹配的示例", navigation);
+    emptySearch->setFlags(Qt::NoItemFlags);
+    rail->addWidget(navigation, 1);
+    // 松开鼠标后再切换页面，避免窄屏下展开导航改变按下位置对应的行。
+    const auto activate = [this](QListWidgetItem* item) {
+        if (item && item->data(Qt::UserRole).isValid())
+            openPage(item->data(Qt::UserRole).toString());
     };
-    connect(m_prpdChart, &ProGraphics::PRPDChart::amplitudeReferenceLineDragged, this,
-            syncRefSpinsFromPrpdDrag);
-    connect(m_prpdChart, &ProGraphics::PRPDChart::amplitudeReferenceLineDragEnded, this,
-            syncRefSpinsFromPrpdDrag);
-
-    QSplitter *chartSplitter = new QSplitter(Qt::Vertical);
-    chartSplitter->addWidget(m_prpsChart);
-    chartSplitter->addWidget(m_prpdChart);
-
-    mainLayout->addWidget(scrollArea);
-    mainLayout->addWidget(chartSplitter, 1);
-
-    resize(1200, 800);
-
-    syncSharedAmplitudeReferenceLines();
+    connect(navigation, &QListWidget::itemClicked, this, activate);
+    connect(navigation, &QListWidget::itemActivated, this, activate);
+    theme = navigationButton();
+    theme->setObjectName("switchTheme");
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(5, 0, 0, 0);
+    footer->addWidget(theme, 0, Qt::AlignLeft);
+    rail->addLayout(footer);
+    connect(theme, &QToolButton::clicked, this, [this] { applyTheme(!dark); });
+    connect(search, &QLineEdit::textChanged, this, [this] { updateNavigation(); });
+    connect(search, &QLineEdit::returnPressed, this, [this] {
+        for (const auto& e : entries)
+            if (!items.value(e.id)->isHidden()) {
+                openPage(e.id);
+                return;
+            }
+    });
+    auto* find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this] {
+        if (!search->isVisible() && currentPage())
+            currentPage()->setOptionsVisible(false);
+        search->setFocus();
+        search->selectAll();
+    });
+    stack = new QStackedWidget;
+    root->addWidget(stack, 1);
+    resize(QSize(1340, 850).boundedTo(screen()->availableGeometry().size() - QSize(48, 80)));
+    applyTheme(false);
+    openPage(firstPage);
 }
-
-void MainWindow::syncSharedAmplitudeReferenceLines() {
-    if (!m_prpdChart || !m_prpsChart || !m_refLinesEnabledCheck) {
+DemoPage* MainWindow::currentPage() const { return static_cast<DemoPage*>(stack->currentWidget()); }
+void      MainWindow::openPage(const QString& id) {
+    for (const auto& e : entries) {
+        if (id != e.id)
+            continue;
+        auto*& page = pages[id];
+        if (!page) {
+            page = makePage(id, seed);
+            page->initialize(QString::fromUtf8(e.label), e.source);
+            page->setDark(dark);
+            stack->addWidget(page);
+            connect(page->settings, &QPushButton::toggled, this, &MainWindow::updateNavigation);
+        }
+        search->clear();
+        navigation->setCurrentItem(items.value(id));
+        stack->setCurrentWidget(page);
+        setWindowTitle(QString::fromUtf8(e.label) + " · ProGraphics");
+        updateNavigation();
+        navigation->scrollToItem(items.value(id));
         return;
     }
-    if (!m_refLinesEnabledCheck->isChecked()) {
-        m_prpdChart->clearAmplitudeLines();
-        m_prpsChart->clearPhaseAmplitudePlaneLines();
-        return;
+}
+void MainWindow::resizeEvent(QResizeEvent* e) {
+    QMainWindow::resizeEvent(e);
+    updateNavigation();
+}
+void MainWindow::updateNavigation() {
+    // 小屏优先显示场景名称，打开右侧参数时才收起文字。
+    const bool           compact = width() < 1080 && currentPage() && currentPage()->settings->isChecked();
+    sidebar->setFixedWidth(compact ? 74 : 216);
+    const auto mode = compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
+    brand->setToolButtonStyle(mode);
+    theme->setToolButtonStyle(mode);
+    brand->setText("ProGraphics");
+    theme->setText(dark ? "切换浅色" : "切换深色");
+    search->setVisible(!compact);
+    const auto  query = compact ? QString() : search->text().trimmed();
+    int         group = -1, matches = 0;
+    QList<bool> visibleGroups(headings.size(), false);
+    for (const auto& e : entries) {
+        if (e.section)
+            ++group;
+        auto*      item  = items.value(e.id);
+        const auto label = QString::fromUtf8(e.label);
+        item->setText(compact ? QString() : label);
+        const bool visible = label.contains(query, Qt::CaseInsensitive) ||
+                             QString::fromUtf8(e.keywords).contains(query, Qt::CaseInsensitive) ||
+                             QString(e.id).contains(query, Qt::CaseInsensitive);
+        if (visible) {
+            ++matches;
+            if (!compact)
+                visibleGroups[group] = true;
+        }
+        item->setHidden(!visible);
     }
-
-    std::vector<ProGraphics::AmplitudeLine> prpdLines;
-    std::vector<ProGraphics::PhaseAmplitudePlaneLine> prpsLines;
-
-    if (m_refLine1VisibleCheck->isChecked()) {
-        ProGraphics::AmplitudeLine L{};
-        L.amplitudeDbm = static_cast<float>(m_refLine1AmpSpin->value());
-        L.color = QVector4D(1.0f, 0.2f, 0.2f, 1.0f);
-        L.lineWidth = static_cast<float>(m_refLine1WidthSpin->value());
-        L.visible = true;
-        prpdLines.push_back(L);
-        prpsLines.push_back({L.amplitudeDbm, L.color, L.lineWidth, L.visible});
-    }
-    if (m_refLine2VisibleCheck->isChecked()) {
-        ProGraphics::AmplitudeLine L{};
-        L.amplitudeDbm = static_cast<float>(m_refLine2AmpSpin->value());
-        L.color = QVector4D(1.0f, 0.55f, 0.1f, 0.9f);
-        L.lineWidth = static_cast<float>(m_refLine2WidthSpin->value());
-        L.visible = true;
-        prpdLines.push_back(L);
-        prpsLines.push_back({L.amplitudeDbm, L.color, L.lineWidth, L.visible});
-    }
-
-    if (prpdLines.empty()) {
-        m_prpdChart->clearAmplitudeLines();
-        m_prpsChart->clearPhaseAmplitudePlaneLines();
-    } else {
-        m_prpdChart->setAmplitudeLines(prpdLines);
-        m_prpsChart->setPhaseAmplitudePlaneLines(prpsLines);
-    }
+    for (int i = 0; i < headings.size(); ++i)
+        headings[i]->setHidden(!visibleGroups[i]);
+    emptySearch->setHidden(matches != 0);
 }
 
-void MainWindow::onRangeModeChanged(int index) {
-    updateUIForMode(index);
-    onApplyRange();
-}
-
-void MainWindow::updateUIForMode(int modeIndex) {
-    // 更新模式说明
-    switch (modeIndex) {
-        case 0: // Fixed
-            m_modeDescLabel->setText("范围固定不变，不随数据调整");
-            m_dynamicConfigWidget->setVisible(false);
-            break;
-        case 1: // Auto
-            m_modeDescLabel->setText("拟合保留的数据，立即扩展、延迟收缩");
-            m_dynamicConfigWidget->setVisible(true);
-            break;
-        case 2: // Adaptive
-            m_modeDescLabel->setText("至少保留初始范围，越界扩展、稳定后恢复");
-            m_dynamicConfigWidget->setVisible(true);
-            break;
-    }
-}
-
-void MainWindow::onApplyRange() {
-    float min = m_rangeMinSpin->value();
-    float max = m_rangeMaxSpin->value();
-
-    ProGraphics::DynamicRange::DynamicRangeConfig config;
-    config.bufferRatio = m_bufferRatioSpin->value();
-    config.shrinkDelayMs = m_shrinkDelaySpin->value();
-    config.recoveryRangeRatio = m_recoveryRatioSpin->value();
-    config.enableRangeRecovery = m_enableRecoveryCheck->isChecked();
-    config.enableHardLimits = m_enableHardLimitsCheck->isChecked();
-    config.hardLimitMin = m_hardLimitMinSpin->value();
-    config.hardLimitMax = m_hardLimitMaxSpin->value();
-
-    switch (m_rangeModeCombo->currentIndex()) {
-        case 0: // Fixed
-            m_prpdChart->setFixedRange(min, max);
-            m_prpsChart->setFixedRange(min, max);
-            m_prpdChart->setHardLimits(config.hardLimitMin, config.hardLimitMax, config.enableHardLimits);
-            m_prpsChart->setHardLimits(config.hardLimitMin, config.hardLimitMax, config.enableHardLimits);
-            break;
-        case 1: // Auto
-            m_prpdChart->setAutoRange(config);
-            m_prpsChart->setAutoRange(config);
-            break;
-        case 2: // Adaptive
-            m_prpdChart->setAdaptiveRange(min, max, config);
-            m_prpsChart->setAdaptiveRange(min, max, config);
-            break;
-    }
-}
-
-void MainWindow::onGenerateData() {
-    std::vector<float> randomData = generateRandomData();
-    m_prpdChart->addCycleData(randomData);
-    m_prpsChart->addCycleData(randomData);
-}
-
-void MainWindow::onGenerateBatch(int count) {
-    if (m_batchTimer->isActive()) {
-        return;
-    }
-    m_batchRemaining = count;
-    m_generateButton->setEnabled(false);
-    m_batchTimer->start(20);
-}
-
-void MainWindow::onResetAll() {
-    m_prpsAdaptiveLayoutCheck->setChecked(true);
-    m_rangeModeCombo->setCurrentIndex(0);
-    m_rangeMinSpin->setValue(-75);
-    m_rangeMaxSpin->setValue(-30);
-
-    m_bufferRatioSpin->setValue(0.3);
-    m_shrinkDelaySpin->setValue(3000);
-    m_recoveryRatioSpin->setValue(0.8);
-    m_enableRecoveryCheck->setChecked(true);
-
-    m_enableHardLimitsCheck->setChecked(false);
-    m_hardLimitMinSpin->setValue(-200);
-    m_hardLimitMaxSpin->setValue(100);
-
-    m_dataMinSpin->setValue(-60);
-    m_dataMaxSpin->setValue(-40);
-
-    m_refLinesEnabledCheck->setChecked(true);
-    m_refLine1VisibleCheck->setChecked(true);
-    m_refLine1AmpSpin->setValue(-35.0);
-    m_refLine1WidthSpin->setValue(2.5);
-    m_refLine2VisibleCheck->setChecked(true);
-    m_refLine2AmpSpin->setValue(-50.0);
-    m_refLine2WidthSpin->setValue(2.0);
-
-    const bool refEn = m_refLinesEnabledCheck->isChecked();
-    m_refLine1VisibleCheck->setEnabled(refEn);
-    m_refLine1AmpSpin->setEnabled(refEn);
-    m_refLine1WidthSpin->setEnabled(refEn);
-    m_refLine2VisibleCheck->setEnabled(refEn);
-    m_refLine2AmpSpin->setEnabled(refEn);
-    m_refLine2WidthSpin->setEnabled(refEn);
-
-    updateUIForMode(0);
-    onApplyRange();
-    syncSharedAmplitudeReferenceLines();
-}
-
-void MainWindow::updateStatus() {
-    auto [currentMin, currentMax] = m_prpdChart->getCurrentRange();
-    auto [configuredMin, configuredMax] = m_prpdChart->getConfiguredRange();
-
-    QString modeStr;
-    switch (m_prpdChart->getRangeMode()) {
-        case ProGraphics::PRPDChart::RangeMode::Fixed:
-            modeStr = "固定";
-            break;
-        case ProGraphics::PRPDChart::RangeMode::Auto:
-            modeStr = "自动";
-            break;
-        case ProGraphics::PRPDChart::RangeMode::Adaptive:
-            modeStr = "自适应";
-            break;
-    }
-
-    QString status;
-    status += QString("模式: %1\n").arg(modeStr);
-    status += QString("当前: [%1, %2]\n").arg(currentMin, 0, 'f', 1).arg(currentMax, 0, 'f', 1);
-
-    if (m_prpdChart->getRangeMode() != ProGraphics::PRPDChart::RangeMode::Fixed) {
-        status += QString("配置: [%1, %2]\n").arg(configuredMin, 0, 'f', 1).arg(configuredMax, 0, 'f', 1);
-    }
-
-    if (m_prpdChart->isHardLimitsEnabled()) {
-        auto [hardMin, hardMax] = m_prpdChart->getHardLimits();
-        status += QString("硬限制: [%1, %2]").arg(hardMin, 0, 'f', 1).arg(hardMax, 0, 'f', 1);
-    }
-
-    m_statusLabel->setText(status);
-}
-
-std::vector<float> MainWindow::generateRandomData() {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-
-    float min = m_dataMinSpin->value();
-    float max = m_dataMaxSpin->value();
-
-    std::vector<float> randomData(200);
-    std::uniform_real_distribution<float> dist(min, max);
-    std::uniform_real_distribution<float> noise(-1.0f, 1.0f);
-
-    for (int i = 0; i < 200; ++i) {
-        if (i < 160) {
-            float phase = i / 200.0f * 2.0f * 3.14159f;
-            float baseValue = (min + max) / 2.0f + (max - min) / 4.0f * std::sin(phase * 3.0f);
-            randomData[i] = baseValue + noise(gen) * 0.5f;
-        } else {
-            randomData[i] = dist(gen);
+void MainWindow::applyTheme(bool night) {
+    dark = night;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QGuiApplication::styleHints()->setColorScheme(night ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+#else
+    // 旧版 Qt 没有颜色方案切换接口。保留控件的默认样式，只切换调色板。
+    QPalette pal = qApp->style()->standardPalette();
+    if (night) {
+        for (auto role : {QPalette::Window, QPalette::Button, QPalette::ToolTipBase})
+            pal.setColor(role, QColor("#202832"));
+        pal.setColor(QPalette::Base, QColor("#151c25"));
+        pal.setColor(QPalette::AlternateBase, QColor("#263344"));
+        for (auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text, QPalette::ToolTipText}) {
+            pal.setColor(role, QColor("#e6ebf5"));
+            pal.setColor(QPalette::Disabled, role, QColor("#93a1b5"));
         }
     }
-
-    return randomData;
+    qApp->setPalette(pal);
+#endif
+    const QColor muted = night ? QColor("#b1bfce") : QColor("#526984");
+    for (const auto& e : entries)
+        items.value(e.id)->setIcon(symbol(e.icon, muted));
+    theme->setIcon(symbol(night ? Symbol::Day : Symbol::Night, muted));
+    theme->setToolTip(night ? "切换浅色主题" : "切换深色主题");
+    theme->setAccessibleName(theme->toolTip());
+    for (auto* page : pages)
+        page->setDark(night);
+    updateNavigation();
 }
-
-void MainWindow::onGlobalPauseClicked() {
-    // 两个图表同步状态，以 PRPS 的状态为准
-    bool newPausedState = !m_prpsChart->isPaused();
-
-    if (newPausedState) {
-        // 暂停 - 默认禁止接收数据 (blockNewData = true)
-        m_prpsChart->pause(true);
-        m_prpdChart->pause(true);
-        m_globalPauseButton->setText("全部继续");
-        m_globalPauseStatusLabel->setText("当前状态：已暂停\nPRPS: 滚动停止\nPRPD: 统计冻结\n新数据被丢弃，画面完全保持不变");
-    } else {
-        // 恢复
-        m_prpsChart->resume();
-        m_prpdChart->resume();
-        m_globalPauseButton->setText("全部暂停");
-        m_globalPauseStatusLabel->setText("当前状态：运行中\nPRPS: 滚动更新\nPRPD: 统计累积\n新数据正常接收");
-    }
-}
-
-void MainWindow::onTestDialog() {
-    QDialog *dialog = new QDialog(this);
-    dialog->setWindowTitle("QDialog 测试");
-    dialog->resize(800, 600);
-
-    QVBoxLayout *layout = new QVBoxLayout(dialog);
-
-    ProGraphics::PRPDChart *prpdChart = new ProGraphics::PRPDChart(dialog);
-    prpdChart->setFixedRange(-75, -30);
-
-    std::vector<float> testData = generateRandomData();
-    prpdChart->addCycleData(testData);
-
-    layout->addWidget(prpdChart);
-
-    QPushButton *closeBtn = new QPushButton("关闭");
-    connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::accept);
-    layout->addWidget(closeBtn);
-
-    dialog->exec();
-    delete dialog;
-}
-
-void MainWindow::onStressTest() {
-    // 暂停原示例的数据和动画，避免它们混入压测进程的资源占用。
-    const bool statusActive = m_statusTimer->isActive();
-    const bool batchActive = m_batchTimer->isActive();
-    const bool prpdPaused = m_prpdChart->isPaused();
-    const bool prpsPaused = m_prpsChart->isPaused();
-    const bool prpdAccepts = m_prpdChart->isAcceptingData();
-    const bool prpsAccepts = m_prpsChart->isAcceptingData();
-    m_statusTimer->stop();
-    m_batchTimer->stop();
-    m_prpdChart->pause(true);
-    m_prpsChart->pause(true);
-    {
-        StressTestDialog dialog(this);
-        dialog.exec();
-    }
-    const auto restore = [](auto* chart, bool paused, bool accepts) {
-        if (paused) chart->pause(!accepts);
-        else {
-            chart->resume();
-            chart->setAcceptData(accepts);
-        }
-    };
-    restore(m_prpdChart, prpdPaused, prpdAccepts);
-    restore(m_prpsChart, prpsPaused, prpsAccepts);
-    if (statusActive) m_statusTimer->start();
-    if (batchActive) m_batchTimer->start();
-}
-

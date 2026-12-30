@@ -1,5 +1,6 @@
 #include "prographics/utils/orbit_controls.h"
 #include <QGuiApplication>
+#include <QLineF>
 #include <QScopedValueRollback>
 #include <cstdlib>
 #include <iostream>
@@ -64,4 +65,41 @@ int main(int argc, char** argv) {
     controls.disable();
     controls.enable();
     CHECK(!timer->isActive());
+
+    // A grab cancels residual wheel and rotation motion. Holding still and
+    // releasing must not reapply the last delta, even on the next timer tick.
+    controls.setViewportSize({800, 400});
+    controls.handleWheel(1);
+    controls.handleMouseMove({36, 28}, Qt::LeftButton);
+    CHECK(timer->isActive());
+    controls.handleMousePress({200, 160}, Qt::RightButton);
+    CHECK(!timer->isActive());
+    const auto view = camera.getViewMatrix();
+    controls.handleMouseMove({201, 160}, Qt::RightButton);
+    CHECK(controls.panOffset() == QPointF(1. / 800, 0));
+    controls.handleMouseMove({320, 120}, Qt::RightButton);
+    CHECK(QLineF(controls.panOffset(), QPointF(.15, -.10)).length() < 1e-9);
+    const auto held = controls.projectionMatrix();
+    CHECK(QMetaObject::invokeMethod(&controls, "updateMotion", Qt::DirectConnection));
+    CHECK(controls.projectionMatrix() == held);
+    controls.handleMouseRelease(Qt::RightButton);
+    CHECK(QMetaObject::invokeMethod(&controls, "updateMotion", Qt::DirectConnection));
+    CHECK(controls.projectionMatrix() == held && camera.getViewMatrix() == view);
+    CHECK(!timer->isActive());
+    controls.enableButton(Qt::RightButton, false);
+    controls.handleMousePress({80, 70}, Qt::RightButton);
+    controls.handleMouseMove({100, 80}, Qt::RightButton);
+    CHECK(controls.projectionMatrix() == held);
+
+    // Standalone controls still support world-unit panning without changing zoom.
+    controls.enableButton(Qt::RightButton, true);
+    controls.setViewportSize({});
+    controls.setPanOffset({});
+    const auto radius = camera.getOrbitRadius();
+    const auto center = camera.getPivotPoint();
+    controls.handleMousePress({0, 0}, Qt::RightButton);
+    controls.handleMouseMove({100, 20}, Qt::RightButton);
+    const auto shift = view.mapVector(camera.getPivotPoint() - center);
+    CHECK((shift - QVector3D(-1, .2f, 0)).length() < 1e-5f);
+    CHECK(camera.getOrbitRadius() == radius && !timer->isActive());
 }

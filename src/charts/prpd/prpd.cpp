@@ -2,6 +2,7 @@
 #include "prographics/core/graphics/primitive2d.h"
 #include "core/renderer/prpd_renderer_p.h"
 #include "prographics/utils/utils.h"
+#include "charts/coordinate/coordinate_theme_p.h"
 #include "charts/cycle_phase_p.h"
 #include "charts/offline_view_p.h"
 #include <QLabel>
@@ -23,12 +24,8 @@ PRPDChart::PRPDChart(QWidget* parent) : Coordinate2D(parent) {
     setAxisName('x', "Phase", "°");
     setAxisName('y', "", "dBm");
 
-    m_rangeMode = RangeMode::Fixed;
-    m_fixedMin = m_configuredMin = -75.0f;
-    m_fixedMax = m_configuredMax = -30.0f;
-
     setTicksRange('x', PRPDConstants::PHASE_MIN, PRPDConstants::PHASE_MAX, 90);
-    updateAxisTicks(m_fixedMin, m_fixedMax);
+    applyCurrentRange(true);
     setAxisVisible('z', false);
     setGridVisible(true);
     setAxisVisible('x', false);
@@ -37,10 +34,15 @@ PRPDChart::PRPDChart(QWidget* parent) : Coordinate2D(parent) {
     clearFrequencyTable();
     m_staticLegend = new CountColorLegend(this);
     m_staticLegend->hide();
-    m_staticEmptyLabel = new QLabel(QStringLiteral("暂无分布数据"), this);
-    m_staticEmptyLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_staticEmptyLabel->setStyleSheet(QStringLiteral("QLabel { color: white; background: #263448; padding: 8px; }"));
-    m_staticEmptyLabel->hide();
+    m_staticEmptyLabel = OfflineView::createStatusLabel(this, QStringLiteral("暂无分布数据"));
+}
+
+void PRPDChart::applyTheme(const ChartTheme& theme) {
+    if (m_realtimeCoordinateConfig) detail::applyCoordinateTheme(*m_realtimeCoordinateConfig, theme);
+    Coordinate2D::applyTheme(theme);
+    OfflineView::styleStatusLabel(m_staticEmptyLabel, theme);
+    m_staticLegend->setPanelColors(theme.panelBackground, theme.panelText);
+    layoutStaticOverlays();
 }
 
 PRPDChart::~PRPDChart() {
@@ -108,7 +110,8 @@ void PRPDChart::paintGLObjects() {
         glDisable(GL_BLEND);
         const auto view = camera();
         if (m_pointRenderer->draw(view.getProjectionMatrix(), view.getViewMatrix(), m_activeCells, m_phasePoints,
-                                  m_binPositions, m_maxFrequency, m_pointDataDirty, m_pointCoordinatesDirty)) {
+                                  m_binPositions, m_maxFrequency, m_pointDataDirty, m_pointCoordinatesDirty,
+                                  defaultPointSize(), m_adaptiveLayout)) {
             m_pointDataDirty = false;
             m_pointCoordinatesDirty = false;
         }
@@ -219,9 +222,9 @@ void PRPDChart::addCycleData(const std::vector<float>& cycleData) {
         return;
     }
 
-    if (m_rangeMode != RangeMode::Fixed) {
+    if (!m_range.fixed()) {
         m_rangeWindow.append(cycleData);
-        updateRangeFromWindow();
+        applyCurrentRange();
     }
     const auto [newDisplayMin, newDisplayMax] = getCurrentRange();
 
@@ -319,7 +322,6 @@ void PRPDChart::clearFrequencyTable() {
 }
 
 void PRPDChart::restoreRangeWindow() {
-    if (m_rangeMode != RangeMode::Fixed) return;
     m_rangeWindow.clear();
     const auto& cycles = m_cycleBuffer.data;
     // 从当前环形队首恢复顺序，后续出窗的周期与极值队列一一对应。
@@ -331,46 +333,28 @@ void PRPDChart::restoreRangeWindow() {
 
 void PRPDChart::setFixedRange(float min, float max) {
     if (rejectStaticConfiguration("setFixedRange")) return;
-    LinearScale::Range range;
-    if (!LinearScale::normalize(min, max, range, 0.0)) {
+    if (!m_range.setFixed(min, max)) {
         qWarning() << "PRPD 量程端点必须为有限数值";
         return;
     }
-    m_rangeMode = RangeMode::Fixed;
-    m_fixedMin = m_configuredMin = range.first;
-    m_fixedMax = m_configuredMax = range.second;
     applyCurrentRange(true);
 }
 
 void PRPDChart::setAutoRange(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAutoRange")) return;
-    const auto seed = getCurrentRange();
-    restoreRangeWindow();
-    m_rangeMode = RangeMode::Auto;
-    m_dynamicRange.setConfig(config);
-    m_dynamicRange.setInitialRange(seed.first, seed.second);
-    m_dynamicRange.setUseInitialRange(false);
-    m_configuredMin = seed.first;
-    m_configuredMax = seed.second;
-    updateRangeFromWindow();
+    if (m_range.fixed()) restoreRangeWindow();
+    m_range.setAuto(config);
     applyCurrentRange(true);
 }
 
 void PRPDChart::setAdaptiveRange(float initialMin, float initialMax, const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("setAdaptiveRange")) return;
-    LinearScale::Range range;
-    if (!LinearScale::normalize(initialMin, initialMax, range, 0.0)) {
+    const bool restore = m_range.fixed();
+    if (!m_range.setAdaptive(initialMin, initialMax, config)) {
         qWarning() << "PRPD 初始量程端点必须为有限数值";
         return;
     }
-    restoreRangeWindow();
-    m_rangeMode     = RangeMode::Adaptive;
-    m_configuredMin = range.first;
-    m_configuredMax = range.second;
-    m_dynamicRange.setConfig(config);
-    m_dynamicRange.setInitialRange(range.first, range.second);
-    m_dynamicRange.setUseInitialRange(true);
-    updateRangeFromWindow();
+    if (restore) restoreRangeWindow();
     applyCurrentRange(true);
 }
 
@@ -378,22 +362,19 @@ void PRPDChart::setAdaptiveRange(float initialMin, float initialMax, const Dynam
 
 std::pair<float, float> PRPDChart::getCurrentRange() const {
     if (m_dataMode == ChartDataMode::StaticSnapshot) return {static_cast<float>(m_staticAmplitudeAxis.minimum), static_cast<float>(m_staticAmplitudeAxis.maximum)};
-    return {m_displayMin, m_displayMax};
+    return m_range.display();
 }
 
 std::pair<float, float> PRPDChart::getConfiguredRange() const {
     if (m_dataMode == ChartDataMode::StaticSnapshot) return getCurrentRange();
-    return {m_configuredMin, m_configuredMax};
+    return m_range.configured();
 }
 
 // ==================== 运行时调整 API 实现 ====================
 
 void PRPDChart::updateAutoRangeConfig(const DynamicRange::DynamicRangeConfig& config) {
     if (rejectStaticConfiguration("updateAutoRangeConfig")) return;
-    if (m_rangeMode == RangeMode::Auto || m_rangeMode == RangeMode::Adaptive) {
-        m_dynamicRange.setConfig(config);
-        forceUpdateRange();
-    }
+    if (m_range.updateConfig(config)) applyCurrentRange(true);
 }
 
 void PRPDChart::switchToFixedRange(float min, float max) {
@@ -401,80 +382,45 @@ void PRPDChart::switchToFixedRange(float min, float max) {
 }
 
 void PRPDChart::switchToAutoRange() {
-    setAutoRange(m_dynamicRange.getConfig());
+    setAutoRange(m_range.config());
 }
 
 // ==================== 硬限制 API 实现 ====================
 
 void PRPDChart::setHardLimits(float min, float max, bool enabled) {
     if (rejectStaticConfiguration("setHardLimits")) return;
-    m_dynamicRange.setHardLimits(min, max, enabled);
-    if (m_rangeMode != RangeMode::Fixed) {
-        forceUpdateRange();
-    }
+    m_range.setHardLimits(min, max, enabled);
+    if (!m_range.fixed()) applyCurrentRange(true);
 }
 
 std::pair<float, float> PRPDChart::getHardLimits() const {
-    return m_dynamicRange.getHardLimits();
+    return m_range.hardLimits();
 }
 
 void PRPDChart::enableHardLimits(bool enabled) {
     if (rejectStaticConfiguration("enableHardLimits")) return;
-    m_dynamicRange.enableHardLimits(enabled);
-    if (m_rangeMode != RangeMode::Fixed) {
-        forceUpdateRange();
-    }
+    m_range.enableHardLimits(enabled);
+    if (!m_range.fixed()) applyCurrentRange(true);
 }
 
 bool PRPDChart::isHardLimitsEnabled() const {
-    return m_dynamicRange.isHardLimitsEnabled();
+    return m_range.hardLimitsEnabled();
 }
 
 // ==================== 私有方法实现 ====================
 
-void PRPDChart::forceUpdateRange() {
-    updateRangeFromWindow();
-    applyCurrentRange(true);
-}
-
-void PRPDChart::updateRangeFromWindow() {
-    LinearScale::Range bounds;
-    if (m_rangeMode != RangeMode::Fixed && m_rangeWindow.bounds(bounds)) {
-        m_dynamicRange.updateBounds(bounds.first, bounds.second);
-        applyCurrentRange();
-    }
-}
-
 void PRPDChart::applyCurrentRange(bool forceTicks) {
-    const auto range = m_rangeMode == RangeMode::Fixed
-        ? LinearScale::Range{m_fixedMin, m_fixedMax} : m_dynamicRange.getDisplayRange();
-    const bool changed = range != getCurrentRange();
+    const bool changed = m_range.refresh(m_rangeWindow);
     if (!changed && !forceTicks) return;
-    m_displayMin = range.first;
-    m_displayMax = range.second;
-    updateAxisTicks(range.first, range.second);
+    const auto range = m_range.display();
+    setTicksRange('y', range.first, range.second, m_range.tickStep());
     if (changed) {
         // 刻度与映射先共同提交，保留周期在下次绘制前只重分箱一次。
-        m_frequencyMin = range.first;
-        m_frequencyMax = range.second;
         m_frequencyTableDirty = true;
         m_pointCoordinatesDirty = true;
         m_pointDataDirty = true;
     }
-    update();
     if (changed) emit rangeChanged(range.first, range.second);
-}
-
-void PRPDChart::updateAxisTicks(float min, float max) {
-    int targetTicks = m_dynamicRange.getConfig().targetTickCount;
-    // 固定量程沿用旧刻度选择，自动量程与新的拟合算法使用相同步长。
-    const double requestedStep = m_rangeMode == RangeMode::Fixed
-        ? LinearScale::ceilingTickStep(static_cast<double>(max) - min, targetTicks)
-        : LinearScale::tickStep(static_cast<double>(max) - min, targetTicks);
-    const float step = static_cast<float>(std::clamp(requestedStep,
-        static_cast<double>(std::numeric_limits<float>::denorm_min()),
-        static_cast<double>(std::numeric_limits<float>::max())));
-    setTicksRange('y', min, max, step);
 }
 
 void PRPDChart::setPhaseRange(float min, float max) {
@@ -498,16 +444,10 @@ float PRPDChart::mapPhaseToGL(double phase) const {
     return CyclePhase::toPosition(phase, m_phaseMin, m_phaseMax, PRPDConstants::GL_AXIS_LENGTH);
 }
 
-void PRPDChart::queryDisplayedAmplitudeRange(float &displayMin, float &displayMax) const {
-    std::tie(displayMin, displayMax) = getCurrentRange();
-}
-
 float PRPDChart::mapAmplitudeToGL(float amplitude) const {
     if (m_dataMode == ChartDataMode::StaticSnapshot) return static_cast<float>(std::clamp(
         (amplitude - m_staticAmplitudeAxis.minimum) / (m_staticAmplitudeAxis.maximum - m_staticAmplitudeAxis.minimum), 0.0, 1.0) * PRPDConstants::GL_AXIS_LENGTH);
-    float displayMin = 0.f;
-    float displayMax = 0.f;
-    queryDisplayedAmplitudeRange(displayMin, displayMax);
+    const auto [displayMin, displayMax] = getCurrentRange();
 
     if (amplitude < displayMin) {
         return 0.0f;
@@ -559,9 +499,7 @@ QPointF PRPDChart::projectChartToWidget(const QVector3D &chartPos) const {
 }
 
 float PRPDChart::snapDragAmplitude(float amplitudeDbm) const {
-    float displayMin = 0.f;
-    float displayMax = 0.f;
-    queryDisplayedAmplitudeRange(displayMin, displayMax);
+    const auto [displayMin, displayMax] = getCurrentRange();
     float a = std::clamp(amplitudeDbm, displayMin, displayMax);
     if (m_dragSnapStep > 1e-20f) {
         a = std::round(a / m_dragSnapStep) * m_dragSnapStep;
@@ -571,9 +509,7 @@ float PRPDChart::snapDragAmplitude(float amplitudeDbm) const {
 
 float PRPDChart::amplitudeFromWidgetPos(const QPoint &pos) const {
     const QVector3D c = unprojectWidgetToChartPlane(pos);
-    float           displayMin = 0.f;
-    float           displayMax = 0.f;
-    queryDisplayedAmplitudeRange(displayMin, displayMax);
+    const auto [displayMin, displayMax] = getCurrentRange();
     const float L = PRPDConstants::GL_AXIS_LENGTH;
     float       chartY = c.y();
     float       linearAmp;
@@ -739,7 +675,7 @@ void PRPDChart::leaveEvent(QEvent* event) {
 
 void PRPDChart::rebuildFrequencyTable() {
     clearFrequencyTable();
-    std::tie(m_frequencyMin, m_frequencyMax) = getCurrentRange();
+    const auto [displayMin, displayMax] = getCurrentRange();
 
     for (size_t i = 0; i < m_cycleBuffer.data.size(); ++i) {
         const auto& cycle = m_cycleBuffer.data[i];
@@ -762,7 +698,7 @@ void PRPDChart::rebuildFrequencyTable() {
                 } else {
                     const int end = j + 16;
                     for (; j < end; ++j) {
-                        newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
+                        newBinIndices[j] = getAmplitudeBinIndex(cycle[j], displayMin, displayMax);
                         changeFrequency(j, newBinIndices[j], 1);
                     }
                 }
@@ -770,7 +706,7 @@ void PRPDChart::rebuildFrequencyTable() {
         }
 #endif
         for (; j < m_phasePoints; ++j) {
-            newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
+            newBinIndices[j] = getAmplitudeBinIndex(cycle[j], displayMin, displayMax);
             changeFrequency(j, newBinIndices[j], 1);
         }
     }
@@ -875,19 +811,20 @@ bool PRPDChart::setStaticHistogram(PRPDHistogramSnapshot::Ptr snapshot) {
     axes.names.enabled = axes.ticks.enabled = true;
     OfflineView::configureAxis(axes.ticks.x, axes.names.x, m_staticPhaseAxis);
     OfflineView::configureAxis(axes.ticks.y, axes.names.y, m_staticAmplitudeAxis);
+    m_staticLegend->setColorScale(m_staticHistogram->colorScale());
     setConfig(axes);
     // 同一不可变快照可复用已上传的实例。保留上下文重建或尚未绘制的上传请求，失败后允许重试。
     m_staticUploadDirty = m_staticUploadDirty || sourceChanged || m_staticUploadFailed;
     m_staticUploadFailed = false;
     m_staticEmptyLabel->setText(QStringLiteral("暂无分布数据"));
-    m_staticLegend->setColorScale(m_staticHistogram->colorScale());
     m_staticLegend->setVisible(m_staticColorLegendEnabled && !m_staticHistogram->empty());
     m_staticEmptyLabel->setVisible(m_staticHistogram->empty());
     setMouseTracking(m_staticTooltipEnabled || m_realtimeMouseTracking || m_draggingAmplitudeRef);
     layoutStaticOverlays();
     update();
     if (sourceChanged) clearSelection();
-    if (previousRange != getCurrentRange()) emit rangeChanged(getCurrentRange().first, getCurrentRange().second);
+    const auto range = getCurrentRange();
+    if (previousRange != range) emit rangeChanged(range.first, range.second);
     return true;
 }
 
@@ -899,6 +836,7 @@ void PRPDChart::clearStaticHistogram() {
     m_staticEmptyLabel->setText(QStringLiteral("暂无分布数据"));
     m_staticLegend->hide();
     m_staticEmptyLabel->show();
+    if (m_adaptiveLayout) refreshPlotLayout();
     QToolTip::hideText();
     layoutStaticOverlays();
     update();
@@ -919,7 +857,8 @@ void PRPDChart::useRealtimeData() {
     m_realtimeCoordinateConfig.reset();
     update();
     clearSelection();
-    if (previousRange != getCurrentRange()) emit rangeChanged(m_displayMin, m_displayMax);
+    const auto range = getCurrentRange();
+    if (previousRange != range) emit rangeChanged(range.first, range.second);
 }
 
 void PRPDChart::setStaticPointSize(float pixels) {
@@ -945,6 +884,7 @@ void PRPDChart::setStaticColorLegendEnabled(bool enabled) {
     m_staticColorLegendEnabled = enabled;
     m_staticLegend->setVisible(enabled && m_dataMode == ChartDataMode::StaticSnapshot &&
         m_staticHistogram && !m_staticHistogram->empty());
+    if (m_adaptiveLayout && m_staticHistogram) refreshPlotLayout();
     layoutStaticOverlays();
 }
 
@@ -995,6 +935,7 @@ void PRPDChart::paintStaticHistogram() {
     for (std::size_t i = 0; i < batches.size(); ++i) {
         Primitive2DStyle style;
         style.pointSize = staticPointSizeInDevicePixels();
+        style.roundPoints = m_adaptiveLayout;
         m_staticRenderers[i]->setStyle(style);
         m_staticRenderers[i]->drawInstanced(camera().getProjectionMatrix(), camera().getViewMatrix(),
             batches[i], -1.0f, false);
@@ -1026,7 +967,7 @@ std::optional<HistogramCell> PRPDChart::histogramCellAt(const QPointF& pos) cons
 }
 
 float PRPDChart::staticPointSizeInDevicePixels() const {
-    return std::clamp(m_staticPointSize,
+    return std::clamp(staticPointSize(),
         m_staticPointSizeRange.x(), m_staticPointSizeRange.y());
 }
 
@@ -1092,7 +1033,8 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
     const auto amplitudeLast = bound(data.amplitudeEdges, maximum.y(), true);
     if (phaseFirst == phaseLast || amplitudeFirst == amplitudeLast) return {};
     std::optional<HistogramCell> result;
-    double bestDistance = std::numeric_limits<double>::infinity();
+    // 两条拾取路径都要排除自适应圆点外接矩形的四角。
+    double bestDistance = m_adaptiveLayout ? radius * radius : std::numeric_limits<double>::infinity();
     const auto visible = [&](std::uint64_t count) {
         return count != 0 && m_staticHistogram->colorScale().color(count).alphaF() != 0.0;
     };
@@ -1153,7 +1095,7 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
             clip /= clip.w();
             const double dx = (clip.x() + 1.0) * width() / 2.0 - pos.x();
             const double dy = (1.0 - clip.y()) * height() / 2.0 - pos.y();
-            // GL_POINTS 当前绘制方形点；不能把整个非零网格都当成点。
+            // 先排除点的外接矩形以外的位置。
             if (std::abs(dx) > radius || std::abs(dy) > radius) continue;
             const double distance = dx * dx + dy * dy;
             if (distance <= bestDistance && visible(count)) {
@@ -1166,10 +1108,10 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
 }
 
 void PRPDChart::layoutStaticOverlays() {
-    const QSize legend = m_staticLegend->sizeHint().boundedTo(size());
+    QSize legend = m_staticLegend->sizeHint().boundedTo(size());
+    if (m_adaptiveLayout) legend.setWidth(std::min(legend.width(), width() / 3));
     m_staticLegend->setGeometry(std::max(0, width() - legend.width() - 6), 6, legend.width(), std::max(1, std::min(legend.height(), height() - 12)));
-    m_staticEmptyLabel->adjustSize();
-    m_staticEmptyLabel->move((width() - m_staticEmptyLabel->width()) / 2, (height() - m_staticEmptyLabel->height()) / 2);
+    OfflineView::centerStatusLabel(m_staticEmptyLabel, size());
 }
 
 void PRPDChart::resizeEvent(QResizeEvent* event) {

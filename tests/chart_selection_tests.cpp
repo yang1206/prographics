@@ -112,6 +112,11 @@ void sparseRealtimeCycles() {
     chart.setFixedRange(-80, 0);
     chart.setFixedRange(-70, 0);
     CHECK(chart.grabFramebuffer() == visible);
+    chart.setAdaptiveLayoutEnabled(true);
+    const auto adaptive = chart.grabFramebuffer();
+    CHECK(!adaptive.isNull() && adaptive != visible && chart.grabFramebuffer() == adaptive);
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.grabFramebuffer() == visible);
 }
 
 void configurePlot(Coordinate2D& chart) {
@@ -161,6 +166,11 @@ void checkReferenceLinePicking() {
     lines[3].visible = false;
     chart.setAmplitudeLines(lines);
     CHECK(click(chart.plotRect().center()) == 4);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.resize(960, 240);
+    QApplication::processEvents();
+    CHECK(click(chart.plotRect().center()) == 4);
+    CHECK(click({10, chart.plotRect().center().y()}) == -1);
 }
 
 void press(Coordinate2D& chart, const QPointF& at, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
@@ -228,9 +238,12 @@ void checkHistogramPicking() {
         data.counts[(n - 2) * n + n - 3] = 0;
         data.counts[(n - 2) * n + n - 4] = 2;
         CHECK(chart.setStaticHistogram(ProGraphics::PRPDHistogramSnapshot::prepare(data, colors)));
-        CHECK(!chart.grabFramebuffer().isNull());
-        mouse(chart, QEvent::MouseMove, chart.plotRect().center(), Qt::NoButton, Qt::NoButton);
-        CHECK(QToolTip::text().endsWith(colors.label + " 2"));
+        for (bool adaptive : {false, true}) {
+            chart.setAdaptiveLayoutEnabled(adaptive);
+            CHECK(!chart.grabFramebuffer().isNull());
+            mouse(chart, QEvent::MouseMove, chart.plotRect().center(), Qt::NoButton, Qt::NoButton);
+            CHECK(QToolTip::text().endsWith(colors.label + " 2"));
+        }
     }
     QToolTip::hideText();
 }
@@ -243,6 +256,91 @@ void checkRectangle(const Coordinate2D& chart, double x1, double y1, double x2, 
     near(rectangle.top(), y1);
     near(rectangle.right(), x2);
     near(rectangle.bottom(), y2);
+}
+
+class DistributionProbe : public PRPDChart {
+public:
+    QStringList checkedLabels() {
+        QImage target(size(), QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&target);
+        QVector<ProGraphics::TextRenderer::ScreenLabel> labels;
+        collectCoordinateText(painter, labels);
+        QStringList texts;
+        QVector<QRectF> occupied;
+        for (const auto& label : labels) {
+            const auto ink = label.inkBounds();
+            CHECK(QRectF(rect()).contains(ink));
+            CHECK(!ink.intersects(plotRect()));
+            for (const auto& other : occupied) CHECK(!other.intersects(ink));
+            occupied.append(ink);
+            texts.append(label.text);
+        }
+        return texts;
+    }
+};
+
+void adaptiveDistribution() {
+    DistributionProbe chart;
+    CHECK(!chart.isAdaptiveLayoutEnabled());
+    chart.setFixedRange(-70, 0);
+    chart.setDisplayMode(Coordinate2D::DisplayMode::Stretch);
+    chart.setMargin(.6f, .4f, .3f, .2f);
+    chart.resize(960, 240);
+    chart.setConfig(chart.config());
+    const auto legacy = chart.plotRect();
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.isAdaptiveLayoutEnabled());
+    near(chart.plotRect().width() / chart.plotRect().height(), 2.5);
+    chart.setSelectionMode(Mode::Rectangle);
+    press(chart, {10, 120});
+    release(chart, chart.plotRect().center());
+    CHECK(!chart.selection());
+    press(chart, *chart.mapFromChart({90, -60}));
+    release(chart, *chart.mapFromChart({270, -10}));
+    checkRectangle(chart, 90, -60, 270, -10);
+    CHECK(chart.setTheme(ProGraphics::ChartTheme::light()));
+    checkRectangle(chart, 90, -60, 270, -10);
+    for (const QSize size : {QSize(320, 480), QSize(736, 414), QSize(320, 180), QSize(960, 240)}) {
+        chart.resize(size);
+        chart.setConfig(chart.config()); // Hidden widgets defer resize events.
+        const auto plot = chart.plotRect();
+        CHECK(QRectF(chart.rect()).contains(plot));
+        const auto ratio = plot.width() / plot.height();
+        CHECK(ratio >= .9999 && ratio <= 2.5001);
+        if (size.height() > size.width()) near(ratio, 1);
+        const auto labels = chart.checkedLabels();
+        CHECK(labels.contains("0°") && labels.contains("360°"));
+        CHECK(labels.contains("-70") && labels.contains("0"));
+        if (size.width() == 736) CHECK(labels.contains("45°"));
+        const auto point = chart.mapToChart(*chart.mapFromChart({141, -31}));
+        CHECK(point);
+        near(point->x(), 141);
+        near(point->y(), -31);
+        checkRectangle(chart, 90, -60, 270, -10);
+    }
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.plotRect() == legacy);
+    CHECK(!chart.config().ticks.x.customTicks && !chart.config().ticks.y.customTicks);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.setTicksFormatter('x', [](float v) { return QString("P%1").arg(v); });
+    CHECK(chart.checkedLabels().contains("P180"));
+    chart.resize(640, 440);
+    ProGraphics::PRPDHistogramData data{2, 2, {0, 180, 360}, {-70, -35, 0}, {1, 2, 3, 4}};
+    CHECK(chart.setStaticHistogram(ProGraphics::PRPDHistogramSnapshot::prepare(data)));
+    const auto withLegend = chart.plotRect();
+    CHECK(withLegend.right() < chart.staticColorLegend()->x());
+    chart.setStaticColorLegendEnabled(false);
+    CHECK(chart.plotRect().width() > withLegend.width());
+    const auto cell = chart.histogramCellAt(*chart.mapFromChart({270, -15}));
+    CHECK(cell && cell->count == 4);
+    chart.setStaticPointSize(11);
+    chart.useRealtimeData();
+    CHECK(chart.isAdaptiveLayoutEnabled() && chart.checkedLabels().contains("P180"));
+    CHECK(chart.staticPointSize() == 11);
+    chart.setCustomTicks({{0, "A"}, {.5f, "B"}}, {{1, "C"}});
+    CHECK(chart.checkedLabels().contains("B"));
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.config().ticks.x.customTicks->at(1).text == "B");
 }
 
 void checkGridUpdates() {
@@ -635,6 +733,11 @@ void staticPrpdReusesUploadedInstances() {
     CHECK(chart.grabFramebuffer() == image);
     CHECK(chart.renderDiagnostics().staticSubmissions == 3);
     CHECK(chart.renderDiagnostics().staticUploads == 1);
+    chart.setAdaptiveLayoutEnabled(true);
+    const auto adaptive = chart.grabFramebuffer();
+    CHECK(!adaptive.isNull() && adaptive != image && chart.grabFramebuffer() == adaptive);
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 1);
 
     data.counts = {1, 0, 0, 0};
     const auto second = ProGraphics::PRPDHistogramSnapshot::prepare(data);
@@ -648,6 +751,21 @@ void staticPrpdReusesUploadedInstances() {
     CHECK(chart.grabFramebuffer() != image);
     CHECK(chart.setStaticHistogram(first));
     CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
+
+    // 比较方点和圆点的外接矩形角，切换轮廓不重复上传原始实例。
+    chart.setStaticColorLegendEnabled(false);
+    chart.setStaticPointSize(24);
+    auto options = chart.renderOptions();
+    options.geometry = options.text = false;
+    chart.setRenderOptions(options);
+    for (bool adaptiveMode : {false, true}) {
+        chart.setAdaptiveLayoutEnabled(adaptiveMode);
+        const auto frame = chart.grabFramebuffer();
+        const auto center = (*chart.mapFromChart({270, -17.5}) * chart.devicePixelRatioF()).toPoint();
+        CHECK(frame.pixel(center) != frame.pixel(0, 0));
+        CHECK((frame.pixel(center + QPoint(10, 10)) == frame.pixel(0, 0)) == adaptiveMode);
+        CHECK(chart.renderDiagnostics().staticUploads == 4);
+    }
 }
 } // namespace
 
@@ -655,6 +773,7 @@ int main(int argc, char* argv[]) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc, argv);
+    adaptiveDistribution();
     if (app.arguments().contains("--gl")) staticPrpdReusesUploadedInstances();
     rectangleSelectionAndEvents();
     if (app.arguments().contains("--gl")) checkHistogramPicking();

@@ -1,3 +1,3 @@
-#pragma once
-class QWidget;
-QWidget* createOfflineDemo();
+﻿#pragma once
+class DemoPage;
+DemoPage* createOfflineDemo();

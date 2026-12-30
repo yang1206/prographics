@@ -39,8 +39,15 @@ public:
         const char* fragment = R"(
             #version 410 core
             in vec4 color;
+            uniform bool roundPoints;
             out vec4 fragColor;
-            void main() { fragColor = color; }
+            void main() {
+                if (roundPoints) {
+                    vec2 r = gl_PointCoord - 0.5;
+                    if (dot(r, r) > 0.25) discard;
+                }
+                fragColor = color;
+            }
         )";
         if (!m_program.addShaderFromSourceCode(QOpenGLShader::Vertex, vertex) ||
             !m_program.addShaderFromSourceCode(QOpenGLShader::Fragment, fragment) ||
@@ -49,7 +56,6 @@ public:
             return false;
         }
         m_program.setUniformValue("axisLength", PRPDConstants::GL_AXIS_LENGTH);
-        m_program.setUniformValue("pointSize", PRPDConstants::POINT_SIZE);
         m_projection = m_program.uniformLocation("projection");
         m_view = m_program.uniformLocation("view");
         m_phaseCount = m_program.uniformLocation("phaseCount");
@@ -70,11 +76,18 @@ public:
 
     bool draw(const QMatrix4x4& projection, const QMatrix4x4& view, const std::vector<Cell>& cells,
               int phaseCount, const std::array<float, PRPDConstants::AMPLITUDE_BINS>& bins,
-              int maxFrequency, bool upload, bool coordinatesChanged) {
+              int maxFrequency, bool upload, bool coordinatesChanged, float pointSize, bool roundPoints) {
         if (upload && !uploadCells(cells, phaseCount)) return false;
-        const auto target = pointTarget(cells.size(), projection, view, upload || coordinatesChanged);
+        const bool styleChanged = pointSize != m_pointSize || roundPoints != m_roundPoints;
+        const auto target = pointTarget(cells.size(), projection, view, upload || coordinatesChanged || styleChanged);
         if (target == Target::Replay) return replay();
         if (!m_program.bind()) { m_layer.reset(); return false; }
+        if (styleChanged) {
+            m_program.setUniformValue("pointSize", pointSize);
+            m_program.setUniformValue("roundPoints", roundPoints);
+            m_pointSize = pointSize;
+            m_roundPoints = roundPoints;
+        }
         GLint destination = 0;
         if (target == Target::Capture) {
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &destination);
@@ -152,7 +165,7 @@ private:
         if (m_layer) return Target::Replay;
 
         // 缓存占每像素四字节。稀疏图和多重采样直接画点。
-        constexpr double area = PRPDConstants::POINT_SIZE * PRPDConstants::POINT_SIZE;
+        const double area = m_pointSize * m_pointSize;
         if (count * area <= 2.0 * size.width() * size.height()) return Target::Direct;
         GLint samples = 0;
         glGetIntegerv(GL_SAMPLES, &samples);
@@ -202,6 +215,8 @@ private:
     }
 
     bool m_repeated = false;
+    bool m_roundPoints = false;
+    float m_pointSize = 0;
     QMatrix4x4 m_cachedProjection, m_cachedView;
     std::unique_ptr<QOpenGLFramebufferObject> m_layer;
     std::unique_ptr<QOpenGLShaderProgram> m_replay;

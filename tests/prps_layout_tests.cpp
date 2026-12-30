@@ -1,9 +1,11 @@
 ﻿#include "prographics/charts/prps/prps.h"
 #include "prographics/charts/prpd/prpd.h"
 #include <QApplication>
+#include <QMouseEvent>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #define CHECK(expression) do { if (!(expression)) { \
@@ -74,6 +76,17 @@ public:
         viewCamera().zoom(2.0f);
     }
 
+    void dragRight(QPoint delta) {
+        const QPoint start = rect().center();
+        const auto send = [&](QEvent::Type type, QPoint pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, pos, mapToGlobal(pos), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(this, &event);
+        };
+        send(QEvent::MouseButtonPress, start, Qt::RightButton, Qt::RightButton);
+        send(QEvent::MouseMove, start + delta, Qt::NoButton, Qt::RightButton);
+        send(QEvent::MouseButtonRelease, start + delta, Qt::RightButton, Qt::NoButton);
+    }
+
     QPointF project(const QVector3D& point) const {
         const auto m = chartMatrices();
         const auto ndc = (m.projection * m.view).map(point);
@@ -111,6 +124,30 @@ public:
     }
 };
 
+void checkRightDrag() {
+    LayoutProbe chart;
+    for (bool adaptive : {false, true}) {
+        chart.setAdaptiveLayoutEnabled(adaptive);
+        for (const auto size : {QSize(320, 640), QSize(762, 326), QSize(1250, 250)}) {
+            chart.setViewport(size.width(), size.height());
+            chart.resetCameraToOptimalView();
+            const auto original = chart.chartMatrices().projection;
+            for (const auto delta : {QPoint(1, 0), QPoint(-40, 23), QPoint(75, -30)}) {
+                const QVector3D nearPoint{4, 1, 6}, farPoint{3, 4, 0};
+                const auto front = chart.project(nearPoint), back = chart.project(farPoint);
+                const auto view = chart.chartMatrices().view;
+                chart.dragRight(delta);
+                CHECK(chart.chartMatrices().view == view);
+                CHECK(QLineF(chart.project(nearPoint), front + delta).length() < .01);
+                CHECK(QLineF(chart.project(farPoint), back + delta).length() < .01);
+                chart.rotateAndZoom();
+            }
+            chart.resetCameraToOptimalView();
+            CHECK(chart.chartMatrices().projection == original);
+        }
+    }
+}
+
 void checkLargeEventPicking() {
     LayoutProbe chart;
     chart.setViewport(1280, 720);
@@ -126,6 +163,8 @@ void checkLargeEventPicking() {
         CHECK(!chart.pickStaticEvent(corner, 1));
         const auto distant = chart.pickStaticEvent(corner, 1e20);
         CHECK(distant && distant->index == 0);
+        chart.dragRight({37, -15});
+        CHECK(chart.pickStaticEvent(inside + QPointF(37, -15), .5));
         chart.rotateAndZoom();
     }
 }
@@ -143,7 +182,9 @@ void checkFraming(LayoutProbe& chart) {
     const auto back = chart.project({6, 0, 0});
     const double height = front.y() - chart.project({6, 6, 6}).y();
     CHECK(back.x() - front.x() > 0.25 * height);
-    CHECK(front.y() - back.y() > 0.42 * height);
+    CHECK(front.y() - back.y() > 0.55 * height);
+    const auto phase = QLineF(chart.project({0, 0, 6}), front).length();
+    CHECK(phase < 5.5 * QLineF(front, back).length());
     for (float x : {0.0f, 6.0f}) {
         for (float y : {0.0f, 6.0f}) {
             for (float z : {0.0f, 6.0f}) {
@@ -153,6 +194,64 @@ void checkFraming(LayoutProbe& chart) {
             }
         }
     }
+}
+
+void checkPulseStyle(bool render) {
+    using Mode = ProGraphics::PRPSChart::PulseColorMode;
+    LayoutProbe chart;
+    CHECK(chart.pulseColorMode() == Mode::Classic && chart.pulseLineWidth() == 0.f);
+    chart.setPulseColorMode(Mode::Gradient);
+    chart.setPulseLineWidth(3.f);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.setPulseColorMode(static_cast<Mode>(99));
+    for (float width : {-1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+        chart.setPulseLineWidth(width);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare({})));
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    chart.useRealtimeData();
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    if (!render) return;
+
+    chart.pause(false);
+    chart.setFixedRange(-80, 0);
+    chart.setPhasePoint(8);
+    chart.setDisplayLineCount(0);
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(760, 420);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    chart.addCycleData({-80, -50, -40, -30, -20, -10, 0, -80});
+    const auto gradient = chart.grabFramebuffer();
+    chart.setPulseColorMode(Mode::Classic);
+    const auto classic = chart.grabFramebuffer();
+    CHECK(!classic.isNull() && classic != gradient);
+    chart.setPulseLineWidth(1.f);
+    CHECK(chart.grabFramebuffer() != classic);
+    chart.setPulseLineWidth(3.f);
+
+    // 在每根竖线的上下两段读取实际像素，与原版 HSV 按峰值着色的结果比较。
+    for (int i = 1; i <= 6; ++i) {
+        const float height = (i + 2) / 8.f;
+        const auto expected = ProGraphics::calculateColor(height);
+        for (float part : {0.25f, 0.75f}) {
+            const auto point = chart.project({6.f * i / 8, 6.f * height * part, 6.f}) * chart.devicePixelRatioF();
+            bool match = false;
+            for (int x = int(point.x()) - 2; x <= int(point.x()) + 2; ++x) {
+                const auto actual = classic.pixelColor(x, int(point.y()));
+                match |= std::abs(actual.redF() - expected.x()) < .005 &&
+                         std::abs(actual.greenF() - expected.y()) < .005 &&
+                         std::abs(actual.blueF() - expected.z()) < .005;
+            }
+            CHECK(match);
+        }
+    }
+    chart.setPulseColorMode(Mode::Gradient);
+    CHECK(chart.grabFramebuffer() == gradient);
 }
 
 // Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
@@ -178,6 +277,19 @@ void checkStaticEventReuse() {
     CHECK(chart.setStaticEvents(first)); // First upload still pending.
     const auto image = chart.grabFramebuffer();
     CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    chart.dragRight({36, -24});
+    CHECK(chart.grabFramebuffer() != image);
+    checkFirst();
+    chart.dragRight({-36, 24});
+    CHECK(chart.grabFramebuffer() == image);
+    CHECK(chart.pulseLineWidth() == 0.f);
+    chart.setPulseColorMode(ProGraphics::PRPSChart::PulseColorMode::Gradient);
+    CHECK(chart.grabFramebuffer() != image);
+    chart.setPulseColorMode(ProGraphics::PRPSChart::PulseColorMode::Classic);
+    chart.setPulseLineWidth(4.f);
+    CHECK(chart.grabFramebuffer() != image);
+    chart.setPulseLineWidth(0.f);
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 1);
     checkFirst();
     CHECK(chart.setStaticEvents(first));
     CHECK(chart.grabFramebuffer() == image);
@@ -199,6 +311,12 @@ void checkStaticEventReuse() {
     CHECK(chart.grabFramebuffer() != image && !chart.staticEvents());
     CHECK(chart.setStaticEvents(first));
     CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 4);
+    checkFirst();
+    chart.resize(736, 184);
+    QApplication::processEvents();
+    const auto shortFrame = chart.grabFramebuffer();
+    CHECK(!shortFrame.isNull() && chart.grabFramebuffer() == shortFrame);
+    CHECK(chart.renderDiagnostics().staticUploads == 4);
     checkFirst();
 }
 
@@ -231,6 +349,81 @@ void checkFixedWindow(int capacity) {
     chart.setAdaptiveRange(-50, -20, cfg);
     range = chart.getCurrentRange();
     CHECK(range.first <= -80 && range.second >= 20);
+}
+
+void loadSnapshot(ProGraphics::PRPDChart& chart) {
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = data.amplitudeBins = 1;
+    data.phaseEdges = {0, 360};
+    data.amplitudeEdges = {-70, 0};
+    data.counts = {1};
+    CHECK(chart.setStaticHistogram(ProGraphics::PRPDHistogramSnapshot::prepare(std::move(data))));
+}
+
+void loadSnapshot(ProGraphics::PRPSChart& chart) {
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.push_back({90, -40, 0.5, 1});
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+}
+
+template<class Chart>
+void checkRangeTransitions() {
+    using Mode = typename Chart::RangeMode;
+    Chart chart;
+    chart.setPhasePoint(2);
+    chart.setAdaptiveLayoutEnabled(true);
+    int changes = 0;
+    QObject::connect(&chart, &Chart::rangeChanged, [&](float lo, float hi) {
+        ++changes;
+        CHECK(chart.getCurrentRange() == std::make_pair(lo, hi));
+        if (chart.dataMode() == ProGraphics::ChartDataMode::Realtime) {
+            const auto& ticks = chart.config().ticks.y.range;
+            CHECK(ticks.min == lo && ticks.max == hi && ticks.step > 0);
+        }
+    });
+    chart.setFixedRange(-10, -60);
+    chart.setFixedRange(-60, -10);
+    chart.setAdaptiveRange(-50, std::numeric_limits<float>::infinity());
+    CHECK(changes == 1 && chart.getRangeMode() == Mode::Fixed);
+    CHECK(chart.getConfiguredRange() == std::make_pair(-60.f, -10.f));
+    chart.addCycleData({-90, 20});
+    chart.setHardLimits(-55, -15);
+    CHECK(changes == 1 && chart.isHardLimitsEnabled());
+    chart.switchToAutoRange();
+    CHECK(changes == 2 && chart.getRangeMode() == Mode::Auto);
+    CHECK(chart.getCurrentRange() == chart.getHardLimits());
+    CHECK(chart.getConfiguredRange() == std::make_pair(-60.f, -10.f));
+    chart.enableHardLimits(false);
+    CHECK(changes == 3 && chart.getCurrentRange().first <= -90 && chart.getCurrentRange().second >= 20);
+
+    chart.resetData();
+    CHECK(chart.getCurrentRange() == chart.getConfiguredRange());
+    chart.setAdaptiveRange(-50, -20);
+    chart.addCycleData({-45, -25});
+    const auto realtime = chart.getCurrentRange();
+    CHECK(realtime == std::make_pair(-50.f, -20.f));
+    const int before = changes;
+    loadSnapshot(chart);
+    CHECK(chart.getRangeMode() == Mode::Fixed);
+    CHECK(chart.getConfiguredRange() == std::make_pair(-70.f, 0.f));
+    chart.setFixedRange(-100, 100);
+    CHECK(changes == before + 1);
+    chart.useRealtimeData();
+    CHECK(changes == before + 2 && chart.getRangeMode() == Mode::Adaptive);
+    CHECK(chart.getCurrentRange() == realtime && chart.getConfiguredRange() == realtime);
+
+    // 通知发出后不能再用默认步长覆盖调用方在槽中设定的刻度。
+    chart.setFixedRange(-100, 100);
+    const auto connection = QObject::connect(&chart, &Chart::rangeChanged, [&](float lo, float hi) {
+        chart.setTicksRange('y', lo, hi, 3.f);
+    });
+    chart.setAutoRange();
+    QObject::disconnect(connection);
+    CHECK(chart.config().ticks.y.range.step == 3.f);
+    ProGraphics::DynamicRange::DynamicRangeConfig config;
+    config.targetTickCount = 10;
+    chart.updateAutoRangeConfig(config);
+    CHECK(chart.config().ticks.y.range.step != 3.f);
 }
 
 void checkCustomAxes() {
@@ -310,7 +503,10 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     checkFixedWindow<ProGraphics::PRPDChart>(ProGraphics::PRPDConstants::MAX_CYCLES);
     checkFixedWindow<ProGraphics::PRPSChart>(ProGraphics::PRPSConstants::MAX_LINE_GROUPS);
+    checkRangeTransitions<ProGraphics::PRPDChart>();
+    checkRangeTransitions<ProGraphics::PRPSChart>();
     checkCustomAxes();
+    checkRightDrag();
     checkIndexedPicking();
     LayoutProbe chart;
     chart.setFixedRange(-70, 0);
@@ -325,14 +521,22 @@ int main(int argc, char** argv) {
     checkFraming(chart);
     chart.setViewport(762, 326);
     chart.checkLabels();
+    const double wall = chart.project({0, 0, 0}).y() - chart.project({0, 6, 0}).y();
+    CHECK(wall > 138 && wall < 145);
     double lastWidth = 0;
-    for (int width : {300, 600, 900, 1500}) {
+    for (int width : {300, 600, 760, 900}) {
         chart.setViewport(width, 300);
         checkFraming(chart);
         const double phaseWidth = chart.project({6, 0, 6}).x() - chart.project({0, 0, 6}).x();
         CHECK(phaseWidth > lastWidth);
         lastWidth = phaseWidth;
     }
+    chart.setViewport(1500, 300);
+    checkFraming(chart);
+    const auto cappedWidth = chart.project({6, 0, 6}).x() - chart.project({0, 0, 6}).x();
+    CHECK(std::abs(cappedWidth - lastWidth) < 0.01);
+    chart.setViewport(736, 184);
+    checkFraming(chart);
 
     ProGraphics::PRPSEventSequenceData data;
     data.events.push_back({270.0, -17.5, 0.25, 123});
@@ -363,6 +567,7 @@ int main(int argc, char** argv) {
     CHECK(chart.config().ticks.x.offset == QVector3D(0, 0, 0.75f));
 
     checkDisplayLineCount(app.arguments().contains("--gl"));
+    checkPulseStyle(app.arguments().contains("--gl"));
     chart.setDisplayMode(ProGraphics::Coordinate3D::DisplayMode3D::BestFit);
     chart.rotateAndZoom();
     const auto manualView = chart.chartMatrices().view;

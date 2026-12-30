@@ -1,6 +1,7 @@
 ﻿#include "prographics/charts/coordinate/coordinate3d.h"
 #include "prographics/charts/coordinate/axis.h"
 #include "axis_name_reuse_p.h"
+#include "coordinate_theme_p.h"
 #include "prographics/charts/coordinate/grid.h"
 #include "prographics/charts/base/gl_widget.h"
 #include <QMouseEvent>
@@ -163,7 +164,7 @@ void main() {
   }
 
   void Coordinate3D::paintGLObjects() {
-    paintCoordinates({m_camera.getProjectionMatrix(), m_camera.getViewMatrix()});
+    paintCoordinates({m_controls->projectionMatrix(), m_camera.getViewMatrix()});
   }
 
   void Coordinate3D::collectCoordinateLabels(QPainter& painter, const ChartMatrices& matrices,
@@ -183,9 +184,7 @@ void main() {
     {
       auto timing = measureRenderStage(RenderStage::Geometry);
       glDisable(GL_SCISSOR_TEST);
-      glClearColor(m_backgroundcolor.redF(), m_backgroundcolor.greenF(), m_backgroundcolor.blueF(),
-                   m_backgroundcolor.alphaF());
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      clearChart(m_backgroundcolor);
       if (renderOptions().geometry) {
         glEnable(GL_BLEND);
         m_program->bind();
@@ -202,12 +201,17 @@ void main() {
 
   }
 
+  void Coordinate3D::collectFittedLabels(QPainter& painter, const ChartMatrices& matrices, bool avoidLabelOverlap,
+                                         QVector<TextRenderer::ScreenLabel>& labels) const {
+    collectCoordinateLabels(painter, matrices, labels);
+    if (avoidLabelOverlap) fitLabels(labels, size());
+  }
+
   void Coordinate3D::paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap) {
     if (renderOptions().text) {
       auto timing = measureRenderStage(RenderStage::Text);
       const auto collect = [&](QPainter &painter, QVector<TextRenderer::ScreenLabel> &labels) {
-        collectCoordinateLabels(painter, matrices, labels);
-        if (avoidLabelOverlap) fitLabels(labels, size());
+        collectFittedLabels(painter, matrices, avoidLabelOverlap, labels);
       };
       bool rebuilt = false;
       const bool cached = renderOptions().cachedText && m_textLayer &&
@@ -226,8 +230,15 @@ void main() {
 
   void Coordinate3D::resizeGL(int w, int h) {
     if (w <= 0 || h <= 0) return;
+    m_controls->setViewportSize(size());
     BaseGLWidget::resizeGL(w, h);
     adjustCameraForDisplayMode(w, h, false);
+  }
+
+  void Coordinate3D::applyTheme(const ChartTheme& theme) {
+    if (m_backgroundcolor != theme.background) setBackgroundColor(theme.background);
+    auto next = config();
+    if (detail::applyCoordinateTheme(next, theme)) setConfig(next);
   }
 
   void Coordinate3D::setConfig(const Config &config) {
@@ -546,6 +557,8 @@ void main() {
   }
 
   void Coordinate3D::resetCameraToOptimalView() {
+    m_controls->cancelMotion();
+    m_controls->setPanOffset({});
     adjustCameraForDisplayMode(width(), height(), true);
     update();
   }
@@ -678,7 +691,7 @@ void main() {
       axisConfig.zAxisVisible = m_config.axis.z.visible;
       axisConfig.zAxisColor = m_config.axis.z.color;
       axisConfig.zAxisThickness = m_config.axis.z.thickness;
-      if (axisConfig.frontEdges) {
+      if (axisConfig.frontEdges && !theme()) {
         // 普通三维坐标系的默认红绿蓝用于辨认方向，图表前沿默认跟随同轴刻度颜色。
         const auto useTickColor = [](QVector4D& color, const QVector4D& primary, const QColor& tick) {
           if (color == primary) color = {tick.redF(), tick.greenF(), tick.blueF(), tick.alphaF()};
@@ -704,33 +717,14 @@ void main() {
     gridConfig.size = m_config.size;
 
     if (m_config.grid.enabled) {
-      // XY平面配置
-      gridConfig.xy = {
-        m_config.grid.xy.visible, m_config.grid.xy.thickness,
-        m_config.grid.xy.spacing, m_config.grid.xy.majorColor,
-        m_config.grid.xy.minorColor
+      const auto plane = [](const GridConfig& source) {
+        Grid::PlaneConfig result{source.visible, source.thickness, source.spacing, source.majorColor, source.minorColor};
+        result.sineWave = source.sineWave;
+        return result;
       };
-      gridConfig.xy.visible = m_config.grid.enabled && m_config.grid.xy.visible;
-
-      gridConfig.xy.sineWave = m_config.grid.xy.sineWave;
-      gridConfig.yz.sineWave = m_config.grid.yz.sineWave;
-      gridConfig.xz.visible = m_config.grid.xz.visible;
-
-      // XZ平面配置
-      gridConfig.xz = {
-        m_config.grid.xz.visible, m_config.grid.xz.thickness,
-        m_config.grid.xz.spacing, m_config.grid.xz.majorColor,
-        m_config.grid.xz.minorColor
-      };
-      gridConfig.xz.visible = m_config.grid.enabled && m_config.grid.xz.visible;
-
-      // YZ平面配置
-      gridConfig.yz = {
-        m_config.grid.yz.visible, m_config.grid.yz.thickness,
-        m_config.grid.yz.spacing, m_config.grid.yz.majorColor,
-        m_config.grid.yz.minorColor
-      };
-      gridConfig.yz.visible = m_config.grid.enabled && m_config.grid.yz.visible;
+      gridConfig.xy = plane(m_config.grid.xy);
+      gridConfig.xz = plane(m_config.grid.xz);
+      gridConfig.yz = plane(m_config.grid.yz);
     }
 
     layoutGrid(gridConfig);
@@ -988,7 +982,8 @@ void main() {
 
   // 事件处理
   void Coordinate3D::mousePressEvent(QMouseEvent *event) {
-    m_controls->handleMousePress(event->pos(), Qt::LeftButton);
+    m_controls->setViewportSize(size());
+    m_controls->handleMousePress(event->pos(), event->button());
   }
 
   void Coordinate3D::mouseMoveEvent(QMouseEvent *event) {

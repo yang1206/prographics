@@ -53,16 +53,28 @@ namespace ProGraphics {
 
   VertexBufferPool::~VertexBufferPool() { cleanup(); }
 
-  // 静态成员初始化
-  std::unique_ptr<QOpenGLShaderProgram> Primitive2D::s_shaderProgram;
-  int Primitive2D::s_shaderUsers = 0;
+  namespace detail {
+    // 不同顶层窗口的 GL 对象编号可能相同，但对应不同的着色器和缓冲区。
+    // 每个上下文只创建一份，随上下文释放。批量网格中的单条线不需要查找资源。
+    class PrimitiveResources final : public QObject {
+      Q_OBJECT
 
-  void Primitive2D::initializeShader() {
-    if (!s_shaderProgram) {
-      s_shaderProgram = std::make_unique<QOpenGLShaderProgram>();
+    public:
+      static PrimitiveResources* current() {
+        auto* context = QOpenGLContext::currentContext();
+        if (!context) return nullptr;
+        auto* resources = context->findChild<PrimitiveResources*>(QString(), Qt::FindDirectChildrenOnly);
+        if (!resources) resources = new PrimitiveResources(context);
+        return resources->program.isLinked() ? resources : nullptr;
+      }
 
-      // 顶点着色器
-      const char *vertexShaderSource = R"(
+      VertexBufferPool buffers;
+      QOpenGLShaderProgram program;
+
+    private:
+      explicit PrimitiveResources(QOpenGLContext* context) : QObject(context) {
+        // 顶点着色器
+        const char *vertexShaderSource = R"(
            #version 410 core
             layout (location = 0) in vec3 aPos;
             layout (location = 1) in vec4 aColor;
@@ -97,60 +109,65 @@ namespace ProGraphics {
             }
         )";
 
-      // 片段着色器
-      const char *fragmentShaderSource = R"(
+        // 片段着色器
+        const char *fragmentShaderSource = R"(
             #version 410 core
             in vec4 vertexColor;
+            uniform bool roundPoints;
             out vec4 FragColor;
 
             void main() {
+                if (roundPoints) {
+                    vec2 r = gl_PointCoord - 0.5;
+                    if (dot(r, r) > 0.25) discard;
+                }
                 FragColor = vertexColor;
             }
         )";
 
-      s_shaderProgram->addShaderFromSourceCode(QOpenGLShader::Vertex,
-                                               vertexShaderSource);
-      s_shaderProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                               fragmentShaderSource);
-      s_shaderProgram->link();
-    }
-    s_shaderUsers++;
-  }
+        if (!program.addShaderFromSourceCode(QOpenGLShader::Vertex, vertexShaderSource) ||
+            !program.addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentShaderSource) ||
+            !program.link()) {
+          qWarning() << "Primitive2D shader:" << program.log();
+        }
+      }
+    };
+  } // namespace detail
 
-  void Primitive2D::releaseShader() {
-    s_shaderUsers--;
-    if (s_shaderUsers == 0) {
-      s_shaderProgram.reset();
+  QOpenGLShaderProgram* Primitive2D::shaderProgram() {
+    if (!m_resources) {
+      // 如果旧上下文已销毁，不能再使用从旧池借出的地址。
+      if (m_managedVBO) {
+        m_managedVBO = nullptr;
+        m_isDirty = true;
+      }
+      m_resources = detail::PrimitiveResources::current();
     }
+    return m_resources ? &m_resources->program : nullptr;
   }
 
   Primitive2D::Primitive2D()
     : m_visible(true), m_color(1.0f, 1.0f, 1.0f, 1.0f), m_vertexCount(0) {
     initializeOpenGLFunctions();
-    initializeShader();
   }
 
   Primitive2D::~Primitive2D() {
-    if (m_managedVBO) {
-      VertexBufferPool::getInstance().release(m_managedVBO);
-      m_managedVBO = nullptr;
-    }
     destroy();
-    releaseShader();
   }
 
   void Primitive2D::draw(const QMatrix4x4 &projection, const QMatrix4x4 &view) {
-    if (!m_visible || !s_shaderProgram)
-      return;
+    if (!m_visible) return;
+    auto* program = shaderProgram();
+    if (!program) return;
     if (m_isDirty) {
       updateVertexData();
     }
-    s_shaderProgram->bind();
-    s_shaderProgram->setUniformValue("projection", projection);
-    s_shaderProgram->setUniformValue("view", view);
-    s_shaderProgram->setUniformValue("pointSize", m_style.pointSize);
-    s_shaderProgram->setUniformValue("useInstancing", false);
-    s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
+    program->bind();
+    program->setUniformValue("projection", projection);
+    program->setUniformValue("view", view);
+    program->setUniformValue("pointSize", m_style.pointSize);
+    program->setUniformValue("useInstancing", false);
+    program->setUniformValue("uAlphaReplace", -1.0f);
     glEnable(GL_PROGRAM_POINT_SIZE);
     m_vao.bind();
     if (m_useIndices) {
@@ -236,7 +253,9 @@ namespace ProGraphics {
                                   const std::vector<Transform2D> &transforms,
                                   float alphaReplace,
                                   bool uploadInstanceData) {
-    if (!m_visible || !s_shaderProgram || transforms.empty()) return;
+    if (!m_visible || transforms.empty()) return;
+    auto* program = shaderProgram();
+    if (!program) return;
     if (transforms.size() > static_cast<size_t>(std::numeric_limits<int>::max()) / sizeof(InstanceData)) {
       qWarning() << "2D 实例缓冲区超出支持范围:" << transforms.size();
       return;
@@ -250,22 +269,25 @@ namespace ProGraphics {
       return;
     }
 
-    s_shaderProgram->bind();
-    s_shaderProgram->setUniformValue("projection", projection);
-    s_shaderProgram->setUniformValue("view", view);
-    s_shaderProgram->setUniformValue("useInstancing", true);
-    s_shaderProgram->setUniformValue("pointSize", m_style.pointSize);
-    s_shaderProgram->setUniformValue("uAlphaReplace", alphaReplace);
+    program->bind();
+    program->setUniformValue("projection", projection);
+    program->setUniformValue("view", view);
+    program->setUniformValue("useInstancing", true);
+    program->setUniformValue("pointSize", m_style.pointSize);
+    program->setUniformValue("uAlphaReplace", alphaReplace);
+    const bool round = m_style.roundPoints && getPrimitiveType() == GL_POINTS;
+    if (round) program->setUniformValue("roundPoints", true);
 
     m_vao.bind();
     glEnable(GL_PROGRAM_POINT_SIZE);
     glDrawArraysInstanced(getPrimitiveType(), 0, m_vertexCount, static_cast<GLsizei>(transforms.size()));
     glDisable(GL_PROGRAM_POINT_SIZE);
     m_vao.release();
-    s_shaderProgram->setUniformValue("useInstancing", false);
-    s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
+    program->setUniformValue("useInstancing", false);
+    if (round) program->setUniformValue("roundPoints", false);
+    program->setUniformValue("uAlphaReplace", -1.0f);
 
-    s_shaderProgram->release();
+    program->release();
   }
 
   void Primitive2D::updateVertexData() {
@@ -280,7 +302,7 @@ namespace ProGraphics {
 
   void Primitive2D::destroy() {
     if (m_managedVBO) {
-      VertexBufferPool::getInstance().release(m_managedVBO);
+      if (m_resources) m_resources->buffers.release(m_managedVBO);
       m_managedVBO = nullptr;
     }
     if (m_vao.isCreated()) {
@@ -289,6 +311,7 @@ namespace ProGraphics {
   }
 
   void Primitive2D::setupBuffer(const std::vector<float> &vertices, int stride) {
+    if (!shaderProgram()) return;
     if (!m_vao.isCreated()) {
       m_vao.create();
     }
@@ -296,7 +319,7 @@ namespace ProGraphics {
 
     // 使用缓冲池获取VBO
     if (!m_managedVBO) {
-      m_managedVBO = VertexBufferPool::getInstance().acquire();
+      m_managedVBO = m_resources->buffers.acquire();
     }
 
     m_managedVBO->bind();
@@ -440,8 +463,10 @@ namespace ProGraphics {
 
   void Primitive2DBatch::draw(const QMatrix4x4 &projection,
                               const QMatrix4x4 &view) {
-    if (m_drawRanges.empty())
-      return;
+    if (m_drawRanges.empty()) return;
+    if (!m_resources) m_resources = detail::PrimitiveResources::current();
+    if (!m_resources) return;
+    auto* program = &m_resources->program;
 
     // 确保正确的深度测试和混合设置
     glDisable(GL_DEPTH_TEST);
@@ -455,12 +480,12 @@ namespace ProGraphics {
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
 
-    Primitive2D::s_shaderProgram->bind();
-    Primitive2D::s_shaderProgram->setUniformValue("projection", projection);
-    Primitive2D::s_shaderProgram->setUniformValue("view", view);
-    Primitive2D::s_shaderProgram->setUniformValue("pointSize", m_style.pointSize);
-    Primitive2D::s_shaderProgram->setUniformValue("useInstancing", false);
-    Primitive2D::s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
+    program->bind();
+    program->setUniformValue("projection", projection);
+    program->setUniformValue("view", view);
+    program->setUniformValue("pointSize", m_style.pointSize);
+    program->setUniformValue("useInstancing", false);
+    program->setUniformValue("uAlphaReplace", -1.0f);
 
     m_batchVAO.bind();
     for (const auto &item: m_drawRanges) {
@@ -498,7 +523,7 @@ namespace ProGraphics {
       }
     }
     m_batchVAO.release();
-    Primitive2D::s_shaderProgram->release();
+    program->release();
 
     // 恢复状态
     glDepthMask(GL_TRUE);
@@ -549,27 +574,28 @@ namespace ProGraphics {
   }
 
   void Line2D::draw(const QMatrix4x4 &projection, const QMatrix4x4 &view) {
-    if (!m_visible || !s_shaderProgram)
-      return;
+    if (!m_visible) return;
+    auto* program = shaderProgram();
+    if (!program) return;
     if (m_isDirty) {
       updateVertexData();
     }
 
     glLineWidth(supportedLineWidth(m_style.lineWidth, m_maxLineWidth));
 
-    s_shaderProgram->bind();
-    s_shaderProgram->setUniformValue("projection", projection);
-    s_shaderProgram->setUniformValue("view", view);
-    s_shaderProgram->setUniformValue("pointSize", m_style.pointSize);
-    s_shaderProgram->setUniformValue("useInstancing", false);
-    s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
+    program->bind();
+    program->setUniformValue("projection", projection);
+    program->setUniformValue("view", view);
+    program->setUniformValue("pointSize", m_style.pointSize);
+    program->setUniformValue("useInstancing", false);
+    program->setUniformValue("uAlphaReplace", -1.0f);
 
     m_vao.bind();
     glDrawArrays(GL_LINES, 0, m_vertexCount);
     m_vao.release();
 
     glLineWidth(1.0f);
-    s_shaderProgram->release();
+    program->release();
   }
 
   void Line2D::setPoints(const QVector3D &start, const QVector3D &end) {
@@ -604,27 +630,30 @@ namespace ProGraphics {
   }
 
   void Point2D::draw(const QMatrix4x4 &projection, const QMatrix4x4 &view) {
-    if (!m_visible || !s_shaderProgram)
-      return;
+    if (!m_visible) return;
+    auto* program = shaderProgram();
+    if (!program) return;
 
     if (m_isDirty) {
       updateVertexData();
     }
 
-    s_shaderProgram->bind();
-    s_shaderProgram->setUniformValue("projection", projection);
-    s_shaderProgram->setUniformValue("view", view);
-    s_shaderProgram->setUniformValue("pointSize", m_size); // 使用特定的点大小
-    s_shaderProgram->setUniformValue("useInstancing", false);
-    s_shaderProgram->setUniformValue("uAlphaReplace", -1.0f);
+    program->bind();
+    program->setUniformValue("projection", projection);
+    program->setUniformValue("view", view);
+    program->setUniformValue("pointSize", m_size); // 使用特定的点大小
+    if (m_style.roundPoints) program->setUniformValue("roundPoints", true);
+    program->setUniformValue("useInstancing", false);
+    program->setUniformValue("uAlphaReplace", -1.0f);
     glEnable(GL_PROGRAM_POINT_SIZE);
 
     m_vao.bind();
     glDrawArrays(GL_POINTS, 0, m_vertexCount);
+    if (m_style.roundPoints) program->setUniformValue("roundPoints", false);
     glDisable(GL_PROGRAM_POINT_SIZE);
     m_vao.release();
 
-    s_shaderProgram->release();
+    program->release();
   }
 
   void Point2D::setPosition(const QVector3D &position) {
@@ -797,3 +826,5 @@ namespace ProGraphics {
     batch.add(vertices, m_segments + 2, GL_TRIANGLE_FAN);
   }
 } // namespace ProGraphics
+
+#include "primitive2d.moc"
