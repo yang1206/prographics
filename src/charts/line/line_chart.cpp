@@ -2,6 +2,7 @@
 #include "linear_ticks_p.h"
 #include <QKeyEvent>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QOpenGLContext>
@@ -245,6 +246,8 @@ struct LineChart::Gpu {
 };
 
 struct LineChart::Layout {
+    // 仅主布局保存整批序列的位置。QVector 写时分离后下标仍然有效。
+    QHash<QString,qsizetype> seriesIndex;
     Coordinate2D::Config config;
     QSize widgetSize;
     int legendHeight=0;
@@ -303,8 +306,8 @@ double LineChart::xAt(const Series& s, qsizetype i) {
     return s.x.isEmpty() ? std::fma(double(i),s.xStep,s.xStart) : s.x[i];
 }
 const LineChart::Series* LineChart::findSeries(const QString& id) const {
-    for (const auto& s:m_series) if (s.id==id) return &s;
-    return nullptr;
+    const auto index=m_layout->seriesIndex.value(id,-1);
+    return index<0 ? nullptr : &m_series.at(index);
 }
 
 LineChart::LineChart(QWidget* parent) : Coordinate2D(parent) {
@@ -333,12 +336,14 @@ void LineChart::cleanupGL() {
 bool LineChart::setSeries(QVector<Series> series) {
     if (m_panels && series.size()>m_panels->items.size()) return false;
     QVector<QPair<Range,Range>> bounds;
-    QSet<QString> ids;
+    QHash<QString,qsizetype> ids;
+    ids.reserve(series.size());
     double xmin=std::numeric_limits<double>::infinity(), xmax=-xmin, ymin=xmin, ymax=-xmin;
     qsizetype count=0;
+    // 与调用方的外层容器分离，避免提交前持有的可写引用在之后改变序列 ID。
     for (const auto& s:series) {
         if (s.id.isEmpty() || ids.contains(s.id) || !s.color.isValid()) return false;
-        ids.insert(s.id);
+        ids.insert(s.id,ids.size());
         if ((!s.x.isEmpty() && s.x.size()!=s.y.size()) ||
             (s.x.isEmpty() && (!std::isfinite(s.xStart) || !std::isfinite(s.xStep) || s.xStep<=0))) return false;
         if (s.y.size()>(std::numeric_limits<int>::max()/int(sizeof(QVector4D)))-count) return false;
@@ -360,6 +365,7 @@ bool LineChart::setSeries(QVector<Series> series) {
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
     m_series=std::move(series);
+    m_layout->seriesIndex=std::move(ids);
     if (m_legend) for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
     m_dataX=count ? expanded(xmin,xmax,false) : Range{};
     m_dataY=count ? expanded(ymin,ymax,false) : Range{};
@@ -418,19 +424,19 @@ void LineChart::visibilityChanged() {
     m_hover.reset(); update(); updateOverlay(); emit cursorsChanged();
 }
 bool LineChart::setSeriesVisible(const QString& id,bool visible) {
-    for (auto& s:m_series) if (s.id==id) {
-        s.visible=visible;
-        if (m_legend) m_legend->observe(s);
-        visibilityChanged(); return true;
-    }
-    return false;
+    const auto index=m_layout->seriesIndex.value(id,-1);
+    if (index<0) return false;
+    auto& s=m_series[index];
+    s.visible=visible;
+    if (m_legend) m_legend->observe(s);
+    visibilityChanged(); return true;
 }
 bool LineChart::setSeriesColor(const QString& id,const QColor& color) {
     if (!color.isValid()) return false;
-    for (auto& s:m_series) if (s.id==id) {
-        s.color=color; if (m_legend) m_legend->observe(s); update(); return true;
-    }
-    return false;
+    const auto index=m_layout->seriesIndex.value(id,-1);
+    if (index<0) return false;
+    auto& s=m_series[index];
+    s.color=color; if (m_legend) m_legend->observe(s); update(); return true;
 }
 QRectF LineChart::chartDataRect() const { return QRectF(QPointF(m_x.min,m_y.min),QPointF(m_x.max,m_y.max)); }
 bool LineChart::setViewRange(Range x,Range y) {
