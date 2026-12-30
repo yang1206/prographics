@@ -1,5 +1,6 @@
 ﻿#include <QApplication>
 #include <QFile>
+#include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPainter>
 #include <QPdfWriter>
@@ -265,6 +266,16 @@ bool phases(const QTemporaryDir& dir) {
     ps.setPulseLineWidth(4.f);
     CHECK(success(ChartExport::toImage(ps, frame, options)) && frame != classic && frame != gradient);
     ps.setPulseLineWidth(0.f);
+    CHECK(success(ChartExport::toImage(ps, frame, options)) && frame == classic);
+    const auto drag = [&](QEvent::Type type, QPoint pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, pos, ps.mapToGlobal(pos), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&ps, &event);
+    };
+    drag(QEvent::MouseButtonPress, {200, 150}, Qt::RightButton, Qt::RightButton);
+    drag(QEvent::MouseMove, {240, 170}, Qt::NoButton, Qt::RightButton);
+    drag(QEvent::MouseButtonRelease, {240, 170}, Qt::RightButton, Qt::NoButton);
+    CHECK(success(ChartExport::toImage(ps, frame, options)) && frame != classic);
+    ps.resetCameraToOptimalView();
     CHECK(success(ChartExport::toImage(ps, frame, options)) && frame == classic);
     options.title = QStringLiteral("相位分布");
     // 已初始化的实时应用在调用后应保留原上下文，且不丢弃原来已上传的数据。

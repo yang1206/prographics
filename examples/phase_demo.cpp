@@ -78,7 +78,7 @@ void PhaseDemo::setupUI() {
     splitter->addWidget(m_prpdChart);
     splitter->setSizes({360, 300});
     canvas->addWidget(splitter, 1);
-    tip->setText("上图 PRPS 可拖动旋转，下图 PRPD 可拖动参考线。拖动中间的分隔线调整比例。");
+    tip->setText("上图左键旋转、右键平移、滚轮缩放。下图可拖动参考线，中间分隔线可调整比例。");
     section("图表布局");
     m_prpdAdaptiveLayoutCheck = new QCheckBox("PRPD 自适应布局");
     m_prpsAdaptiveLayoutCheck = new QCheckBox("PRPS 自适应布局");

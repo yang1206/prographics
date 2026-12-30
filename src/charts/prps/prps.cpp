@@ -75,6 +75,7 @@ struct PRPSChart::AdaptiveLayout {
     explicit AdaptiveLayout(const Camera& previous) : previousCamera(previous) {}
 
     Camera previousCamera;
+    QPointF previousPanOffset;
     bool previousViewNeedsUpdate = false;
     bool previousAxisEnabled = false;
     bool previousSequenceAxis = false;
@@ -138,6 +139,7 @@ void PRPSChart::setAdaptiveLayoutEnabled(bool enabled) {
     auto& realtime = m_realtimeCoordinateConfig ? *m_realtimeCoordinateConfig : axes;
     if (enabled) {
         m_adaptiveLayout = std::make_unique<AdaptiveLayout>(viewCamera());
+        m_adaptiveLayout->previousPanOffset = viewControls().panOffset();
         m_adaptiveLayout->previousAxisEnabled = realtime.axis.enabled;
         m_adaptiveLayout->previousSequenceAxis = realtime.axis.z.visible;
         // 幅值轴贴合后墙，侧面沿用调用方配置，默认保持敞开。
@@ -150,6 +152,8 @@ void PRPSChart::setAdaptiveLayoutEnabled(bool enabled) {
         realtime.axis.enabled = m_adaptiveLayout->previousAxisEnabled;
         realtime.axis.z.visible = m_adaptiveLayout->previousSequenceAxis;
         viewCamera() = m_adaptiveLayout->previousCamera;
+        viewControls().cancelMotion();
+        viewControls().setPanOffset(m_adaptiveLayout->previousPanOffset);
         m_adaptiveLayout.reset();
         // 仅在视口或显示设置有变化时重新取景，避免 BestFit 覆盖原来的手动缩放。
         if (refreshView) Coordinate3D::adjustCameraForDisplayMode(width(), height(), false);
@@ -183,7 +187,7 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     if (reset || (camera.getOrbitYaw() == layout.yaw && camera.getOrbitPitch() == layout.pitch)) {
         // 增大俯角以露出底面；窄窗仍保留足够的侧向投影，避免周期轴竖直。
         const float wide = std::sqrt(std::max(1.0f, ratio / 1.8f));
-        const float angle = std::max(8.25f, 9.f + 7.f * (ratio - 1.3f));
+        const float angle = std::max(10.f, 9.f + 7.f * (ratio - 1.3f));
         layout.yaw = 90.0f - angle / wide;
         layout.pitch = 20.0f / wide;
         layout.depth = 1.9f * wide;
@@ -199,14 +203,17 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     camera.setAspectRatio(aspect);
     const auto projection = camera.getProjectionMatrix();
     // 用初始相机的投影基向量解出目标比例对应的相位轴长度。
+    constexpr float amplitudeStretch = 1.20f;
     const float depth = layout.depth;
     const auto xAxis = layout.initialView.mapVector({1, 0, 0});
-    const auto yAxis = layout.initialView.mapVector({0, 1, 0});
+    const auto yAxis = layout.initialView.mapVector({0, amplitudeStretch, 0});
     const auto zAxis = layout.initialView.mapVector({0, 0, depth});
     const float phaseWidth = ratio * (std::abs(yAxis.y()) + std::abs(zAxis.y())) - std::abs(zAxis.x());
     const float projected = std::abs(xAxis.x()) - ratio * std::abs(xAxis.y());
+    // 限制初始视角下两条底边的投影长度比，为透视下略长的前沿留出余量。
+    const float maxPhase = 5.25f * zAxis.toVector2D().length() / xAxis.toVector2D().length();
     const float phaseStretch = std::clamp(phaseWidth / std::max(0.1f, projected),
-                                          1.0f, std::max(1.0f, 2.2f * ratio));
+                                          1.0f, std::max(1.0f, maxPhase));
 
     // 以初始视角取景，避免 resize 抵消用户对当前相机的旋转、平移和缩放。
     // 透视除法的分母是 distance - scale * v.z()，八个角都要满足 X/Y 可见范围。
@@ -215,7 +222,7 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     for (float x : {-half, half}) {
         for (float y : {-half, half}) {
             for (float z : {-half, half}) {
-                const auto v = layout.initialView.mapVector({x * phaseStretch, y, z * depth});
+                const auto v = layout.initialView.mapVector({x * phaseStretch, y * amplitudeStretch, z * depth});
                 const float dx = std::abs(v.x()) * projection(0, 0) / xLimit;
                 const float dy = std::abs(v.y()) * projection(1, 1) / yLimit;
                 required = std::max(required, v.z() + std::max(dx, dy));
@@ -225,13 +232,13 @@ void PRPSChart::adjustCameraForDisplayMode(int w, int h, bool reset) {
     const float scale = distance / required;
     layout.model.setToIdentity();
     layout.model.translate(center);
-    layout.model.scale(phaseStretch * scale, scale, depth * scale);
+    layout.model.scale(phaseStretch * scale, amplitudeStretch * scale, depth * scale);
     layout.model.translate(-center);
 }
 
 Coordinate3D::ChartMatrices PRPSChart::chartMatrices() const {
     const auto& current = viewCamera();
-    ChartMatrices matrices{current.getProjectionMatrix(), current.getViewMatrix()};
+    ChartMatrices matrices{viewControls().projectionMatrix(), current.getViewMatrix()};
     if (m_adaptiveLayout) {
         matrices.view *= m_adaptiveLayout->model;
         // 透视投影 w = -z。文字、辅助线、数据和拾取共用同一个偏移。
@@ -324,6 +331,7 @@ void PRPSChart::initializeGLObjects() {
 
 void PRPSChart::copyReportView(const PRPSChart& source) {
     viewCamera() = source.viewCamera();
+    viewControls().setPanOffset(source.viewControls().panOffset());
     if (source.m_adaptiveLayout)
         m_adaptiveLayout = std::make_unique<AdaptiveLayout>(*source.m_adaptiveLayout);
     adjustCameraForDisplayMode(width(), height(), false);

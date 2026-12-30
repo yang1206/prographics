@@ -164,7 +164,7 @@ void main() {
   }
 
   void Coordinate3D::paintGLObjects() {
-    paintCoordinates({m_camera.getProjectionMatrix(), m_camera.getViewMatrix()});
+    paintCoordinates({m_controls->projectionMatrix(), m_camera.getViewMatrix()});
   }
 
   void Coordinate3D::collectCoordinateLabels(QPainter& painter, const ChartMatrices& matrices,
@@ -230,6 +230,7 @@ void main() {
 
   void Coordinate3D::resizeGL(int w, int h) {
     if (w <= 0 || h <= 0) return;
+    m_controls->setViewportSize(size());
     BaseGLWidget::resizeGL(w, h);
     adjustCameraForDisplayMode(w, h, false);
   }
@@ -556,6 +557,8 @@ void main() {
   }
 
   void Coordinate3D::resetCameraToOptimalView() {
+    m_controls->cancelMotion();
+    m_controls->setPanOffset({});
     adjustCameraForDisplayMode(width(), height(), true);
     update();
   }
@@ -979,7 +982,8 @@ void main() {
 
   // 事件处理
   void Coordinate3D::mousePressEvent(QMouseEvent *event) {
-    m_controls->handleMousePress(event->pos(), Qt::LeftButton);
+    m_controls->setViewportSize(size());
+    m_controls->handleMousePress(event->pos(), event->button());
   }
 
   void Coordinate3D::mouseMoveEvent(QMouseEvent *event) {

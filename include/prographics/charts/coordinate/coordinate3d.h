@@ -328,6 +328,8 @@ namespace ProGraphics {
     const QColor& backgroundColor() const { return m_backgroundcolor; }
     Camera &viewCamera() { return m_camera; }
     const Camera &viewCamera() const { return m_camera; }
+    OrbitControls &viewControls() { return *m_controls; }
+    const OrbitControls &viewControls() const { return *m_controls; }
     // 视口或显示模式改变时只重新取景，显式重置时才恢复初始视角。
     virtual void adjustCameraForDisplayMode(int w, int h, bool reset);
 

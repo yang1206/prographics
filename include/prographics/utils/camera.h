@@ -183,6 +183,9 @@ namespace ProGraphics {
 
     void setPivotPoint(const QVector3D &point);
 
+    /// 同步平移相机和轨道中心，保持轨道半径与观察方向。
+    void panOrbit(const QVector3D &delta);
+
     // 跟随相机特有操作
     void setTarget(const QVector3D &target);
 

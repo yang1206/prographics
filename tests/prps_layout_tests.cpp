@@ -1,6 +1,7 @@
 ﻿#include "prographics/charts/prps/prps.h"
 #include "prographics/charts/prpd/prpd.h"
 #include <QApplication>
+#include <QMouseEvent>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -75,6 +76,17 @@ public:
         viewCamera().zoom(2.0f);
     }
 
+    void dragRight(QPoint delta) {
+        const QPoint start = rect().center();
+        const auto send = [&](QEvent::Type type, QPoint pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, pos, mapToGlobal(pos), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(this, &event);
+        };
+        send(QEvent::MouseButtonPress, start, Qt::RightButton, Qt::RightButton);
+        send(QEvent::MouseMove, start + delta, Qt::NoButton, Qt::RightButton);
+        send(QEvent::MouseButtonRelease, start + delta, Qt::RightButton, Qt::NoButton);
+    }
+
     QPointF project(const QVector3D& point) const {
         const auto m = chartMatrices();
         const auto ndc = (m.projection * m.view).map(point);
@@ -112,6 +124,30 @@ public:
     }
 };
 
+void checkRightDrag() {
+    LayoutProbe chart;
+    for (bool adaptive : {false, true}) {
+        chart.setAdaptiveLayoutEnabled(adaptive);
+        for (const auto size : {QSize(320, 640), QSize(762, 326), QSize(1250, 250)}) {
+            chart.setViewport(size.width(), size.height());
+            chart.resetCameraToOptimalView();
+            const auto original = chart.chartMatrices().projection;
+            for (const auto delta : {QPoint(1, 0), QPoint(-40, 23), QPoint(75, -30)}) {
+                const QVector3D nearPoint{4, 1, 6}, farPoint{3, 4, 0};
+                const auto front = chart.project(nearPoint), back = chart.project(farPoint);
+                const auto view = chart.chartMatrices().view;
+                chart.dragRight(delta);
+                CHECK(chart.chartMatrices().view == view);
+                CHECK(QLineF(chart.project(nearPoint), front + delta).length() < .01);
+                CHECK(QLineF(chart.project(farPoint), back + delta).length() < .01);
+                chart.rotateAndZoom();
+            }
+            chart.resetCameraToOptimalView();
+            CHECK(chart.chartMatrices().projection == original);
+        }
+    }
+}
+
 void checkLargeEventPicking() {
     LayoutProbe chart;
     chart.setViewport(1280, 720);
@@ -127,6 +163,8 @@ void checkLargeEventPicking() {
         CHECK(!chart.pickStaticEvent(corner, 1));
         const auto distant = chart.pickStaticEvent(corner, 1e20);
         CHECK(distant && distant->index == 0);
+        chart.dragRight({37, -15});
+        CHECK(chart.pickStaticEvent(inside + QPointF(37, -15), .5));
         chart.rotateAndZoom();
     }
 }
@@ -239,6 +277,11 @@ void checkStaticEventReuse() {
     CHECK(chart.setStaticEvents(first)); // First upload still pending.
     const auto image = chart.grabFramebuffer();
     CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    chart.dragRight({36, -24});
+    CHECK(chart.grabFramebuffer() != image);
+    checkFirst();
+    chart.dragRight({-36, 24});
+    CHECK(chart.grabFramebuffer() == image);
     CHECK(chart.pulseLineWidth() == 0.f);
     chart.setPulseColorMode(ProGraphics::PRPSChart::PulseColorMode::Gradient);
     CHECK(chart.grabFramebuffer() != image);
@@ -463,6 +506,7 @@ int main(int argc, char** argv) {
     checkRangeTransitions<ProGraphics::PRPDChart>();
     checkRangeTransitions<ProGraphics::PRPSChart>();
     checkCustomAxes();
+    checkRightDrag();
     checkIndexedPicking();
     LayoutProbe chart;
     chart.setFixedRange(-70, 0);
@@ -477,6 +521,8 @@ int main(int argc, char** argv) {
     checkFraming(chart);
     chart.setViewport(762, 326);
     chart.checkLabels();
+    const double wall = chart.project({0, 0, 0}).y() - chart.project({0, 6, 0}).y();
+    CHECK(wall > 138 && wall < 145);
     double lastWidth = 0;
     for (int width : {300, 600, 760, 900}) {
         chart.setViewport(width, 300);

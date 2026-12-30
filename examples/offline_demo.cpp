@@ -51,7 +51,7 @@ DemoPage* createOfflineDemo() {
     auto* adaptiveLayoutCheck = new QCheckBox(QStringLiteral("PRPS 自适应布局"), window);
     adaptiveLayoutCheck->setChecked(prps->isAdaptiveLayoutEnabled());
     adaptiveLayoutCheck->setToolTip(
-        QStringLiteral("调整窗口或拖动旋转，观察相位、幅值和右侧序列轴。取消勾选可对比原布局。"));
+        QStringLiteral("左键旋转、右键平移、滚轮缩放。取消勾选可对比原布局。"));
     window->options->addWidget(adaptiveLayoutCheck);
     QObject::connect(adaptiveLayoutCheck, &QCheckBox::toggled, prps, &PRPSChart::setAdaptiveLayoutEnabled);
     auto* pulses = new Demo::PulseControls(prps);
