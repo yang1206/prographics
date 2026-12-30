@@ -154,7 +154,8 @@ bool PRPDChart::hasVisibleAmplitudeLines() const {
 
 void PRPDChart::setAmplitudeLines(const std::vector<AmplitudeLine>& lines) {
     m_amplitudeLineSpecs = lines;
-    if (isValid()) {
+    // 绘制时按下标更新端点、颜色和线宽。新上下文仍由 initializeGLObjects 全量重建。
+    if (m_amplitudeLineDrawers.size() != lines.size() && isValid()) {
         makeCurrent();
         syncAmplitudeLineDrawers();
         doneCurrent();

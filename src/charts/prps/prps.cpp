@@ -385,7 +385,8 @@ bool PRPSChart::hasVisiblePhaseAmplitudePlaneLines() const {
 
 void PRPSChart::setPhaseAmplitudePlaneLines(const std::vector<PhaseAmplitudePlaneLine>& lines) {
     m_phaseAmplitudePlaneSpecs = lines;
-    if (isValid()) {
+    // 绘制时按下标更新端点、颜色和线宽。新上下文仍由 initializeGLObjects 全量重建。
+    if (m_phaseAmplitudePlaneDrawers.size() != lines.size() && isValid()) {
         makeCurrent();
         syncPhaseAmplitudePlaneDrawers();
         doneCurrent();
