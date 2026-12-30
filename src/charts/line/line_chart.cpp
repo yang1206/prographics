@@ -61,6 +61,13 @@ public:
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setFocusPolicy(Qt::NoFocus);
     }
+
+    void updateHover() {
+        // 连续移动可能合并为一次绘制，旧区域始终取最后实际绘制的位置。
+        const auto plot=m_chart.plotRect().intersected(QRectF(rect()));
+        const auto dirty=QRegion(m_paintedHover).united(hover(plot,nullptr));
+        if (!dirty.isEmpty()) update(dirty);
+    }
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
@@ -69,16 +76,6 @@ protected:
         const QRectF plot = m_chart.plotRect().intersected(QRectF(rect()));
         if (!plot.isValid()) return;
         p.setClipRect(plot);
-        auto card = [&](QString text, QPointF at) {
-            QRectF box = p.fontMetrics().boundingRect(QRect(0,0,10000,1000), Qt::TextExpandTabs, text);
-            box.adjust(-7,-4,7,4);
-            box.moveTopLeft(at);
-            box.moveLeft(std::clamp(box.left(), plot.left(), std::max(plot.left(), plot.right()-box.width())));
-            box.moveTop(std::clamp(box.top(), plot.top(), std::max(plot.top(), plot.bottom()-box.height())));
-            p.setPen(QColor(180,200,220)); p.setBrush(QColor(16,26,42,235));
-            p.drawRoundedRect(box,3,3); p.setPen(Qt::white);
-            p.drawText(box.adjusted(7,4,-7,-4), Qt::AlignLeft | Qt::AlignVCenter, text);
-        };
         QStringList rows;
         if (m_chart.m_cursorsEnabled) {
             for (int i=0;i<2;++i) if (auto s=m_chart.cursor(i)) {
@@ -94,16 +91,38 @@ protected:
             const auto a=m_chart.cursor(0), b=m_chart.cursor(1);
             if (a && b) rows << QStringLiteral("ΔX %1   ΔY %2").arg(number(b->x-a->x),number(b->y-a->y));
         }
-        if (!rows.isEmpty()) card(rows.join('\n'),plot.topLeft()+QPointF(10,10));
-        if (m_chart.m_hoverEnabled && m_chart.m_hover) {
-            const auto& s=*m_chart.m_hover;
-            if (auto pos=m_chart.mapFromChart({s.x,s.y}); pos && plot.contains(*pos)) {
-                p.setPen(QPen(Qt::white,1.5)); p.setBrush(Qt::NoBrush); p.drawEllipse(*pos,5,5);
-                card(reading(s),*pos+QPointF(14,18));
-            }
-        }
+        if (!rows.isEmpty()) card(plot,rows.join('\n'),plot.topLeft()+QPointF(10,10),&p);
+        m_paintedHover=hover(plot,&p);
     }
 private:
+    QRectF card(QRectF plot,const QString& text,QPointF at,QPainter* p) const {
+        const auto metrics=p?p->fontMetrics():fontMetrics();
+        QRectF box=metrics.boundingRect(QRect(0,0,10000,1000),Qt::TextExpandTabs,text);
+        box.adjust(-7,-4,7,4);
+        box.moveTopLeft(at);
+        box.moveLeft(std::clamp(box.left(),plot.left(),std::max(plot.left(),plot.right()-box.width())));
+        box.moveTop(std::clamp(box.top(),plot.top(),std::max(plot.top(),plot.bottom()-box.height())));
+        if (p) {
+            p->setPen(QColor(180,200,220)); p->setBrush(QColor(16,26,42,235));
+            p->drawRoundedRect(box,3,3); p->setPen(Qt::white);
+            p->drawText(box.adjusted(7,4,-7,-4),Qt::AlignLeft | Qt::AlignVCenter,text);
+        }
+        return box;
+    }
+    QRect hover(QRectF plot,QPainter* p) const {
+        if (!m_chart.m_hoverEnabled || !m_chart.m_hover || !plot.isValid()) return {};
+        const auto& s=*m_chart.m_hover;
+        const auto pos=m_chart.mapFromChart({s.x,s.y});
+        if (!pos || !plot.contains(*pos)) return {};
+        if (p) {
+            p->setPen(QPen(Qt::white,1.5)); p->setBrush(Qt::NoBrush); p->drawEllipse(*pos,5,5);
+        }
+        const auto box=card(plot,reading(s),*pos+QPointF(14,18),p);
+        const QRectF marker(*pos-QPointF(5,5),QSizeF(10,10));
+        const double pad=1+1/devicePixelRatioF();
+        return box.united(marker).adjusted(-pad,-pad,pad,pad).intersected(QRectF(rect())).toAlignedRect();
+    }
+    QRect m_paintedHover;
     LineChart& m_chart;
 };
 
@@ -1154,7 +1173,7 @@ void LineChart::mouseMoveEvent(QMouseEvent* e) {
         (hit && (hit->seriesId!=m_hover->seriesId || hit->index!=m_hover->index ||
                  hit->x!=m_hover->x || hit->y!=m_hover->y))) {
         m_hover=hit;
-        updateOverlay();
+        m_overlay->updateHover();
     }
     Coordinate2D::mouseMoveEvent(e);
 }
