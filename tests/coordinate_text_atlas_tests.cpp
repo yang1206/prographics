@@ -15,8 +15,38 @@ QImage canvas(QSize pixels,double dpr,int dpi) {
     image.setDotsPerMeterX(qRound(dpi/0.0254)); image.setDotsPerMeterY(qRound(dpi/0.0254));
     image.fill(Qt::transparent); return image;
 }
+void checkAlternatingLayouts() {
+    CoordinateTextAtlas atlas;
+    const TextRenderer::ScreenLabel small{"CH",QFont(),Qt::white,{8,24},{0,-20,120,24}};
+    auto wide=small;
+    wide.bounds.setWidth(3000);
+    const QVector<TextRenderer::ScreenLabel> many(256,small);
+    const auto rebuild=[&](const QVector<TextRenderer::ScreenLabel>& labels) {
+        CHECK(atlas.rebuild(labels,{3840,2160},1,96,96,8192));
+        for (const auto& quad:atlas.quads())
+            CHECK(quad.sourcePixels.bottom()<atlas.usedHeight());
+    };
+    rebuild(many);
+    CHECK(atlas.image().height()>=2048);
+    rebuild({wide});
+    CHECK(atlas.image().width()==4096 && atlas.image().height()==32);
+    const auto first=atlas.image().copy(atlas.quads().first().sourcePixels);
+    rebuild(many);
+    const auto* storage=atlas.image().constBits();
+    for(int i=0;i<4;++i) {
+        rebuild({wide});
+        CHECK(atlas.usedHeight()==28);
+        CHECK(atlas.image().copy(atlas.quads().first().sourcePixels)==first);
+        CHECK(atlas.image().constBits()==storage);
+        rebuild(many);
+        CHECK(atlas.image().constBits()==storage);
+    }
+    rebuild({});
+    CHECK(atlas.usedHeight()==0);
+}
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
+    checkAlternatingLayouts();
     for(double dpr:{1.0,1.5,2.0}) for(int dpi:{96,120}) {
         const QSize logical(640,360),physical=logical*dpr;
         TextRenderer renderer;
