@@ -130,7 +130,7 @@ public:
             m_program.release();
             return;
         }
-        // 活动周期始终按时间占据连续环形槽，跨尾部时拆成两次绘制。
+        // 活动周期按时间占据连续环形槽，跨尾部时拆成两段。
         const int firstCount = std::min(slotCount, SlotCount - firstSlot);
         drawSegment(firstSlot, firstCount);
         if (firstCount < slotCount) drawSegment(0, slotCount - firstCount);
@@ -232,13 +232,30 @@ private:
     }
 
     void drawSegment(int slot, int count) {
+        const int capacity = count * m_rowCapacity;
+        // 突发密集周期会撑大每行容量。仅在大行且至少 3/4 为填充时逐槽提交，
+        // 否则保留连续批次，避免小图和密集分布增加绘制调用。
+        if (m_rowCapacity >= 4096) {
+            int used = 0;
+            for (int i = slot; i < slot + count; ++i) used += m_rowCounts[i];
+            if (used <= capacity / 4) {
+                for (int i = slot; i < slot + count; ++i) {
+                    if (m_rowCounts[i]) drawInstances(i, m_rowCounts[i]);
+                }
+                return;
+            }
+        }
+        drawInstances(slot, capacity);
+    }
+
+    void drawInstances(int slot, int instances) {
         const size_t offset = static_cast<size_t>(slot) * m_rowCapacity * sizeof(Instance);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Instance),
                               reinterpret_cast<void*>(offset + offsetof(Instance, phaseHeight)));
         glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
                               reinterpret_cast<void*>(offset + offsetof(Instance, color)));
         m_program.setUniformValue(m_firstSlotLocation, slot);
-        glDrawArraysInstanced(GL_LINES, 0, 2, count * m_rowCapacity);
+        glDrawArraysInstanced(GL_LINES, 0, 2, instances);
     }
 
     QOpenGLShaderProgram m_program;
