@@ -15,6 +15,28 @@ QImage canvas(QSize pixels,double dpr,int dpi) {
     image.setDotsPerMeterX(qRound(dpi/0.0254)); image.setDotsPerMeterY(qRound(dpi/0.0254));
     image.fill(Qt::transparent); return image;
 }
+static void checkRepeatedLabels(QImage& probe) {
+    TextRenderer r;
+    TextRenderer::TextStyle style;
+    for(int i=0;i<80;++i) {
+        style.bold=i>=40;
+        style.fontSize=i>=60?17:12;
+        style.color=i%2?Qt::red:Qt::blue;
+        r.addLabel(i%4?QStringLiteral("相位"):QStringLiteral("A"),{0,0,0},style);
+    }
+    QPainter painter(&probe);
+    QVector<TextRenderer::ScreenLabel> labels;
+    r.collect(painter,{}, {},640,360,labels);
+    CHECK(labels.size()==80);
+    for(int i=0;i<80;++i) {
+        const auto& l=labels[i];
+        CHECK(l.font.bold()==(i>=40));
+        CHECK(l.font.pointSize()==(i>=60?17:12));
+        CHECK(l.color==(i%2?Qt::red:Qt::blue));
+        CHECK(l.bounds==QFontMetrics(l.font).boundingRect(l.text));
+    }
+    CHECK(painter.font()==labels.last().font && painter.pen().color()==labels.last().color);
+}
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
     for(double dpr:{1.0,1.5,2.0}) for(int dpi:{96,120}) {
@@ -58,6 +80,7 @@ int main(int argc,char** argv) {
         }
         CHECK(maxDifference<=1); // Crop/packing must preserve glyph pixels, including fractional DPI and edge clipping.
         const auto* storage=atlas.image().constBits();
+        checkRepeatedLabels(probe);
         renderer.updateLabel(first,"1.0"); labels.clear();
         { QPainter p(&probe); renderer.collect(p,matrix,matrix,logical.width(),logical.height(),labels); }
         CHECK(atlas.rebuild(labels,physical,dpr,dpi,dpi,8192));
