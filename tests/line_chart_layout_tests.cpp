@@ -21,6 +21,13 @@ using Chart=ProGraphics::LineChart;
 #define CHECK(x) do { if(!(x)) { std::cerr<<__LINE__<<": "<<#x<<'\n'; std::exit(1); } } while(false)
 class LayoutProbe:public Chart {
 public:
+    void checkPanelFrame() {
+        makeCurrent();
+        CHECK(glGetError()==GL_NO_ERROR);
+        paintGL();
+        CHECK(glGetError()==GL_NO_ERROR);
+        doneCurrent();
+    }
     QVector<ProGraphics::TextRenderer::ScreenLabel> labels() {
         QImage image(1,1,QImage::Format_RGBA8888_Premultiplied); QPainter painter(&image);
         QVector<ProGraphics::TextRenderer::ScreenLabel> result; collectCoordinateText(painter,result); return result;
@@ -92,6 +99,16 @@ int main(int argc,char** argv) {
             const auto plot=chart.plotRect(); observations.append(QJsonObject{{"name",item.name},{"dpr",chart.devicePixelRatioF()},
                 {"dpi",chart.logicalDpiX()},{"size",QJsonArray{chart.width(),chart.height()}},
                 {"plot",QJsonArray{plot.left(),plot.top(),plot.right(),plot.bottom()}},{"labels",labels}});
+        }
+        {
+            LayoutProbe grid;
+            grid.resize(1280,720);
+            CHECK(grid.setPanelGrid(4,2) && grid.setSeries(waveforms()));
+            grid.show(); settle(); CHECK(grid.isValid());
+            grid.checkPanelFrame();
+            CHECK(grid.grabFramebuffer().save(directory+"/panels.png"));
+            CHECK(grid.maximizePanel(0)); grid.checkPanelFrame();
+            CHECK(grid.maximizePanel(-1)); grid.checkPanelFrame();
         }
         legacyCapture<ProGraphics::PRPDChart>(directory,"prpd"); legacyCapture<ProGraphics::PRPSChart>(directory,"prps");
         QFile file(directory+"/layout.json"); CHECK(file.open(QIODevice::WriteOnly)); file.write(QJsonDocument(observations).toJson());

@@ -205,6 +205,10 @@ namespace ProGraphics {
   void Coordinate2D::drawCoordinateGeometry(const QMatrix4x4& projection,const QMatrix4x4& model,Grid& grid) {
     m_program->setUniformValue("projection", projection);
     m_program->setUniformValue("view", model);
+    drawAxisAndGrid(projection, model, grid);
+  }
+
+  void Coordinate2D::drawAxisAndGrid(const QMatrix4x4& projection, const QMatrix4x4& model, Grid& grid) {
     if (m_config.axis.enabled) m_axisSystem->render(projection, model);
     if (m_config.grid.enabled) grid.render(projection, model);
   }

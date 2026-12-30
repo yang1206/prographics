@@ -866,7 +866,8 @@ void LineChart::paintCoordinateGeometry() {
             grid->setConfig(cfg);
             item.gridDirty=false;
         }
-        drawCoordinateGeometry(item.projection,QMatrix4x4(),*grid);
+        // 轴和网格批次自行绑定并释放着色器，后续子图不能再向外层程序写入矩阵。
+        drawAxisAndGrid(item.projection,QMatrix4x4(),*grid);
     }
 }
 
