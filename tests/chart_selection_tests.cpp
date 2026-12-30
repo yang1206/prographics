@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <vector>
 
 using ProGraphics::Coordinate2D;
 using ProGraphics::PRPDChart;
@@ -42,6 +44,35 @@ protected:
         if (event->key() == Qt::Key_Return) ++returns;
     }
 };
+
+void sparseRealtimeCycles() {
+    PRPDChart chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.setPhasePoint(33);
+    chart.setFixedRange(-70, 0);
+    chart.show();
+    QApplication::processEvents();
+    const auto empty = chart.grabFramebuffer();
+    CHECK(!empty.isNull());
+    std::vector<float> missing(33, std::numeric_limits<float>::quiet_NaN());
+    missing[7] = std::numeric_limits<float>::infinity();
+    missing[16] = -missing[7];
+    auto pulse = missing;
+    pulse[15] = pulse[16] = pulse[32] = -40;
+    chart.addCycleData(pulse);
+    const auto visible = chart.grabFramebuffer();
+    CHECK(visible != empty);
+    for (int i = 1; i < ProGraphics::PRPDConstants::MAX_CYCLES; ++i) chart.addCycleData(missing);
+    CHECK(chart.grabFramebuffer() == visible);
+    chart.addCycleData(missing);
+    CHECK(chart.grabFramebuffer() == empty);
+    chart.addCycleData(pulse);
+    chart.setFixedRange(-80, 0);
+    chart.setFixedRange(-70, 0);
+    CHECK(chart.grabFramebuffer() == visible);
+}
 
 void configurePlot(Coordinate2D& chart) {
     chart.resize(700, 700);
@@ -387,6 +418,7 @@ void checkHistogramPreparation(bool render) {
 }
 
 void staticPrpdUsesSnapshotDataCoordinates() {
+    if (QApplication::arguments().contains("--gl")) sparseRealtimeCycles();
     PRPDChart chart;
     configurePlot(chart);
     ProGraphics::PRPDHistogramData data;

@@ -12,6 +12,9 @@
 #include <QOpenGLWidget>
 #include <cmath>
 #include <limits>
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+#include <emmintrin.h>
+#endif
 
 namespace ProGraphics {
 
@@ -736,7 +739,31 @@ void PRPDChart::rebuildFrequencyTable() {
         const auto& cycle = m_cycleBuffer.data[i];
 
         auto& newBinIndices = m_cycleBuffer.binIndices[i];
-        for (int j = 0; j < m_phasePoints; ++j) {
+        int j = 0;
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+        // 稀疏周期整段缺测时，直接写无效箱号。开头连续有效的波形沿用原逐点路径。
+        if (m_phasePoints >= 16 && (!std::isfinite(cycle[0]) || !std::isfinite(cycle[1]))) {
+            const auto exponent = _mm_set1_epi32(0x7f800000);
+            while (j <= m_phasePoints - 16) {
+                const auto* p = cycle.data() + j;
+                const auto a = _mm_and_ps(_mm_loadu_ps(p), _mm_loadu_ps(p + 4));
+                const auto b = _mm_and_ps(_mm_loadu_ps(p + 8), _mm_loadu_ps(p + 12));
+                // 所有指数位均为 1，说明这 16 点全部是 NaN 或无穷。
+                const auto bits = _mm_and_si128(_mm_castps_si128(_mm_and_ps(a, b)), exponent);
+                if (_mm_movemask_epi8(_mm_cmpeq_epi32(bits, exponent)) == 0xffff) {
+                    std::fill_n(newBinIndices.data() + j, 16, PRPDConstants::AMPLITUDE_BINS);
+                    j += 16;
+                } else {
+                    const int end = j + 16;
+                    for (; j < end; ++j) {
+                        newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
+                        changeFrequency(j, newBinIndices[j], 1);
+                    }
+                }
+            }
+        }
+#endif
+        for (; j < m_phasePoints; ++j) {
             newBinIndices[j] = getAmplitudeBinIndex(cycle[j], m_frequencyMin, m_frequencyMax);
             changeFrequency(j, newBinIndices[j], 1);
         }
