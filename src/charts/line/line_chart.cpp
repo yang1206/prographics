@@ -1144,6 +1144,17 @@ QStringList LineChart::measurementRows() const {
     return rows;
 }
 
+std::optional<double> LineChart::reportTimeCursor() const { return m_panels ? m_panels->time : std::nullopt; }
+
+QVector<AxisTicks::Tick> LineChart::reportTicks(int panel, Qt::Orientation axis) const {
+    if (panel < 0) {
+        const auto& ticks = axis == Qt::Horizontal ? config().ticks.x : config().ticks.y;
+        return ticks.customTicks.value_or(QVector<AxisTicks::Tick>{});
+    }
+    const auto& item = m_panels->items.at(panel);
+    return axis == Qt::Horizontal ? item.xs : item.ys;
+}
+
 int LineChart::panelCount() const { return m_panels ? int(m_panels->items.size()) : 0; }
 
 LineChart::GridState LineChart::gridState() const {

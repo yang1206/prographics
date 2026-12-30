@@ -35,6 +35,9 @@ QSize CountColorLegend::sizeHint() const {
 }
 void CountColorLegend::paintEvent(QPaintEvent*) {
     QPainter painter(this);
+    paintLegend(painter);
+}
+void CountColorLegend::paintLegend(QPainter& painter) const {
     painter.fillRect(rect(), m_background);
     painter.setPen(m_text);
     const QFontMetrics fm(font());

@@ -26,6 +26,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
+option(PROGRAPHICS_ENABLE_SVG "Enable SVG export when Qt SVG is installed" ON)
 
 # 查找依赖
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets OpenGLWidgets OpenGL)
@@ -157,6 +158,19 @@ target_link_libraries(ProGraphics
         Qt${QT_VERSION_MAJOR}::OpenGLWidgets
 )
 
+# PNG、PDF 和打印绘制只使用 QtGui。保留未安装 Qt SVG 的旧版构建环境。
+set(PROGRAPHICS_HAS_SVG OFF)
+if (PROGRAPHICS_ENABLE_SVG)
+    find_package(Qt6Svg ${Qt6Core_VERSION} EXACT QUIET HINTS "${Qt6_DIR}/../Qt6Svg")
+    if (TARGET Qt6::Svg)
+        target_link_libraries(ProGraphics PRIVATE Qt6::Svg)
+        target_compile_definitions(ProGraphics PRIVATE PROGRAPHICS_HAS_SVG)
+        set(PROGRAPHICS_HAS_SVG ON)
+    else ()
+        message(STATUS "Qt SVG unavailable, building PNG and PDF export only")
+    endif ()
+endif ()
+
 # 平台特定链接
 if (MSVC)
     target_link_libraries(ProGraphics PUBLIC opengl32)
@@ -285,6 +299,20 @@ if (PROGRAPHICS_BUILD_TESTS)
     add_test(NAME ProGraphics.LineInteraction COMMAND ProGraphicsLineInteractionTests)
     set_tests_properties(ProGraphics.LineInteraction PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(ProGraphicsChartExportTests tests/chart_export_tests.cpp)
+    target_link_libraries(ProGraphicsChartExportTests PRIVATE ProGraphics::ProGraphics)
+    if (PROGRAPHICS_HAS_SVG)
+        target_link_libraries(ProGraphicsChartExportTests PRIVATE Qt6::Svg)
+        target_compile_definitions(ProGraphicsChartExportTests PRIVATE PROGRAPHICS_HAS_SVG)
+    endif ()
+    if (MSVC)
+        target_compile_options(ProGraphicsChartExportTests PRIVATE /utf-8)
+    endif ()
+    add_test(NAME ProGraphics.ChartExport COMMAND ProGraphicsChartExportTests)
+    if (NOT WIN32)
+        set_tests_properties(ProGraphics.ChartExport PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif ()
+
     add_executable(ProGraphicsLineAxisTests tests/line_axis_tests.cpp)
     target_link_libraries(ProGraphicsLineAxisTests PRIVATE ProGraphics::ProGraphics)
     if (MSVC)
@@ -348,6 +376,7 @@ if (PROGRAPHICS_BUILD_TESTS)
 
     option(PROGRAPHICS_TEST_OPENGL "Run additional tests with a native OpenGL 4.1 context" OFF)
     if (PROGRAPHICS_TEST_OPENGL)
+        add_test(NAME ProGraphics.ChartExportGL COMMAND ProGraphicsChartExportTests --gl)
         add_test(NAME ProGraphics.LineAxisGL COMMAND ProGraphicsLineAxisTests --gl)
         add_test(NAME ProGraphics.LineInteractionGL COMMAND ProGraphicsLineInteractionTests --gl)
         add_test(NAME ProGraphics.PixelExtremaGL COMMAND ProGraphicsPixelExtremaTests --gl)

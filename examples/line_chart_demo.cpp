@@ -1,5 +1,6 @@
 #include "line_chart_demo.h"
 #include "theme_selector.h"
+#include "chart_export_dialog.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -243,6 +244,7 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
     layout->addWidget(chart,1);
     chart->setLegendEnabled(true);
     feedToolbar->insertWidget(0, createThemeSelector(window, {chart}));
+    feedToolbar->addWidget(chartExportButton(chart));
     auto* instructions=new QLabel(QStringLiteral("滚轮：以鼠标为中心缩放 · 左键拖动：平移 · Shift：仅 X · Ctrl：仅 Y · 双击 / Home：全幅\n"
         "开启双游标后：Alt + 左键放置 / 拖动 A，Alt + 右键放置 / 拖动 B · Esc 清除游标 · 换帧保留当前视图"));
     instructions->setWordWrap(true); layout->addWidget(instructions);

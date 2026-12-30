@@ -3,6 +3,7 @@
 #include <QWidget>
 
 namespace ProGraphics {
+namespace detail { struct ReportRenderer; }
 /** 逻辑像素绘制的计数色标，可独立放入应用布局；显示 uint64 真值而非对数值。 */
 class PROGRAPHICS_EXPORT CountColorLegend : public QWidget {
 public:
@@ -15,6 +16,8 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override;
 private:
+    friend struct detail::ReportRenderer;
+    void paintLegend(QPainter& painter) const;
     QColor m_background{30, 38, 52, 230};
     QColor m_text{Qt::white};
     CountColorScale m_scale;

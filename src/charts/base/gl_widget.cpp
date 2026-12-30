@@ -73,6 +73,12 @@ namespace ProGraphics {
         if (m_renderProfiling) m_renderDiagnostics.initializeCpuNs += initializeClock.nsecsElapsed();
     }
 
+    void BaseGLWidget::clearChart(const QColor& background) {
+        const auto& fill = m_reportMatte.isValid() ? m_reportMatte : background;
+        glClearColor(fill.redF(), fill.greenF(), fill.blueF(), fill.alphaF());
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+
     void BaseGLWidget::paintGL() {
         QElapsedTimer frameClock;
         if (m_renderProfiling) {

@@ -14,6 +14,7 @@
 #include <optional>
 
 namespace ProGraphics {
+  namespace detail { struct ReportRenderer; }
   /**
    * 专用于本库 QOpenGLWidget 的表面格式：OpenGL 4.1 Core、无多重采样（GL_POINTS 为矩形、开销低）。
    * 在图表构造函数中对此控件调用 setFormat(chartSurfaceFormat()) 即可，无需在 main 里 setDefaultFormat 连累整个进程。
@@ -83,6 +84,8 @@ namespace ProGraphics {
 
   protected:
     virtual void applyTheme(const ChartTheme&) {}
+    void clearChart(const QColor& background);
+    double renderPixelRatio() const { return m_reportScale > 0 ? m_reportScale : devicePixelRatioF(); }
 
     enum class DiagnosticEvent { CoordinateConfig, CameraUpdate, AnimationUpdate, StaticSubmission, StaticUpload };
     void recordDiagnosticEvent(DiagnosticEvent event) {
@@ -141,6 +144,9 @@ namespace ProGraphics {
     QElapsedTimer m_timer;
 
   private:
+    friend struct detail::ReportRenderer;
+    QColor m_reportMatte;
+    double m_reportScale = 0;
     std::optional<ChartTheme> m_theme;
     RenderOptions m_renderOptions;
     bool m_renderProfiling = false;

@@ -325,6 +325,7 @@ namespace ProGraphics {
 
         using BinIndex = uint16_t;
         friend class PRPDRenderer;
+        friend struct detail::ReportRenderer;
         struct Cell {
             uint32_t phase;
             BinIndex bin;

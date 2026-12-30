@@ -8,6 +8,7 @@
 #include <cmath>
 #include "line_chart_demo.h"
 #include "theme_selector.h"
+#include "chart_export_dialog.h"
 
 QWidget* createLineAxisDemo(QWidget* parent) {
     using Chart  = ProGraphics::LineChart;
@@ -72,6 +73,7 @@ QWidget* createLineAxisDemo(QWidget* parent) {
     auto* selector = createThemeSelector(window, {chart});
     selector->setCurrentIndex(1);
     top->addWidget(selector);
+    top->addWidget(chartExportButton(chart));
     auto* bottom = new QHBoxLayout;
     auto* title  = new QLineEdit(markers.first().text);
     title->setMaxLength(30);

@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "theme_selector.h"
+#include "chart_export_dialog.h"
 #include "stress_test_dialog.h"
 #include "offline_demo.h"
 #include "line_chart_demo.h"
@@ -374,6 +375,10 @@ void MainWindow::setupUI() {
     m_prpsChart = new ProGraphics::PRPSChart(central);
     m_prpdChart = new ProGraphics::PRPDChart(central);
     controlLayout->insertWidget(0, createThemeSelector(controlWidget, {m_prpdChart, m_prpsChart}));
+    auto* exports = new QHBoxLayout;
+    exports->addWidget(chartExportButton(m_prpdChart, QStringLiteral("导出 PRPD")));
+    exports->addWidget(chartExportButton(m_prpsChart, QStringLiteral("导出 PRPS")));
+    controlLayout->insertLayout(1, exports);
     connect(m_prpdAdaptiveLayoutCheck, &QCheckBox::toggled,
             m_prpdChart, &ProGraphics::PRPDChart::setAdaptiveLayoutEnabled);
     connect(m_prpsAdaptiveLayoutCheck, &QCheckBox::toggled,

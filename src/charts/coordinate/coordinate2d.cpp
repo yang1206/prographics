@@ -243,9 +243,7 @@ namespace ProGraphics {
     {
       auto timing = measureRenderStage(RenderStage::Geometry);
       glDisable(GL_SCISSOR_TEST);
-      glClearColor(m_backgroundcolor.redF(), m_backgroundcolor.greenF(), m_backgroundcolor.blueF(),
-                   m_backgroundcolor.alphaF());
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      clearChart(m_backgroundcolor);
       if (renderOptions().geometry) {
         glEnable(GL_BLEND);
         m_program->bind();

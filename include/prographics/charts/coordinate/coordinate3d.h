@@ -321,6 +321,8 @@ namespace ProGraphics {
     };
 
     void paintCoordinates(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
+    void collectFittedLabels(QPainter& painter, const ChartMatrices& matrices, bool avoidLabelOverlap,
+                             QVector<TextRenderer::ScreenLabel>& labels) const;
     void paintCoordinateGeometry(const ChartMatrices &matrices);
     void paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap = false);
     const QColor& backgroundColor() const { return m_backgroundcolor; }
@@ -422,6 +424,7 @@ namespace ProGraphics {
     std::unique_ptr<AxisTicks> m_tickSystem; ///< 刻度系统
     std::unique_ptr<CoordinateTextLayer> m_textLayer;
 
+    friend struct detail::ReportRenderer;
     QColor m_backgroundcolor{46, 59, 84}; ///< 背景颜色
 
     static const char *vertexShaderSource; ///< 顶点着色器源码

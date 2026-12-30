@@ -21,6 +21,9 @@ target_compile_definitions(ProGraphicsPanels PRIVATE PROGRAPHICS_IMPORTS)
 # 单独添加主要文件
 list(APPEND EXAMPLE_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/theme_selector.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/chart_export_dialog.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/chart_print_page.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/chart_export_dialog.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/mainwindow.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/mainwindow.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp"
@@ -82,6 +85,12 @@ if (MSVC)
             /W4
             /utf-8
     )
+endif ()
+
+find_package(Qt6PrintSupport ${Qt6Core_VERSION} EXACT QUIET HINTS "${Qt6_DIR}/../Qt6PrintSupport")
+if (TARGET Qt6::PrintSupport)
+    target_link_libraries(ProGraphicsExamples PRIVATE Qt6::PrintSupport)
+    target_compile_definitions(ProGraphicsExamples PRIVATE PROGRAPHICS_EXAMPLE_PRINT)
 endif ()
 
 # 完成Qt设置

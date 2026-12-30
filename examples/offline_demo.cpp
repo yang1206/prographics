@@ -1,5 +1,6 @@
 #include "offline_demo.h"
 #include "theme_selector.h"
+#include "chart_export_dialog.h"
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
 #include "prps_cycle_data.h"
@@ -91,8 +92,16 @@ QWidget* createOfflineDemo() {
     layout->addWidget(charts, 1);
     auto* status = new QLabel(QStringLiteral("正在后台准备快照…"), window);
     status->setWordWrap(true);
-    layout->addWidget(status);
+    auto* footer = new QHBoxLayout;
+    footer->addWidget(status, 1);
+    auto* exportPd = chartExportButton(prpd);
+    auto* exportPs = chartExportButton(prps);
+    footer->addWidget(exportPd);
+    footer->addWidget(exportPs);
+    layout->addLayout(footer);
     const auto updateTabControls = [=](int tab) {
+        exportPd->setVisible(tab == 0);
+        exportPs->setVisible(tab == 1);
         prpdLayoutCheck->setVisible(tab == 0);
         adaptiveLayoutCheck->setVisible(tab == 1);
         tooltipCheck->setVisible(tab == 0);

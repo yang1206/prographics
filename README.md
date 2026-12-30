@@ -16,6 +16,7 @@ ProGraphics 是基于 Qt Widgets 和 OpenGL 的工业信号图表库，支持实
 - 折线图可框选放大、撤销和重做，支持跨窗口时间轴和十字光标联动、双游标频率读数（[测量与联动](docs/line-interaction.md)）
 - 折线图支持时间轴、对数轴、工程计数、单位换算、可编辑标注和 JSON 视图恢复（[坐标与标注](docs/line-axes.md)）
 - 单画布多子图折线图，支持分区量程、联动缩放和时间游标（[八通道示例与接口](docs/line_panels.md)）
+- 三种图表支持本地高清 PNG、PDF、SVG 输出与打印排版（[报告输出](docs/chart-export.md)）
 - 灵活的相机控制系统
 - 高质量文本渲染
 - 支持材质和纹理系统
@@ -31,7 +32,7 @@ ProGraphics 是基于 Qt Widgets 和 OpenGL 的工业信号图表库，支持实
 
 ### 依赖项
 - CMake 3.16+
-- Qt 6.0+
+- Qt 6.0+，可选 Qt SVG（SVG 输出）和 Qt PrintSupport（示例打印预览）
 - OpenGL 4.1+ (Core Profile)
 - 支持 C++20 的编译器（`ProGraphics::ProGraphics` 会向使用方传递 `cxx_std_20` 要求）
 

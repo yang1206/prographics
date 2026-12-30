@@ -26,6 +26,8 @@ public:
         setContentsMargins(0,0,0,0);
     }
 
+    bool contains(const QString& id) const { return entries.contains(id); }
+
     bool allows(const QString& id) const {
         const auto entry = entries.constFind(id);
         return entry == entries.cend() || entry->selected;

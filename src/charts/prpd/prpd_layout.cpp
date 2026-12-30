@@ -102,7 +102,7 @@ QRectF PRPDChart::layoutPlotRect() {
     const QRectF plot(left + (aw - pw) / 2, top + (ah - ph) / 2, pw, ph);
     // 图越小，点径越小。GL_POINTS 以设备像素为单位，半径不随轴向拉伸。
     const double diameter = std::clamp(std::sqrt(pw * ph) / 128., 1.6, 3.3);
-    m_layoutPointSize = float(std::round(diameter * devicePixelRatioF()));
+    m_layoutPointSize = float(std::round(diameter * renderPixelRatio()));
 
     // 优先保留端点；只抽稀文字，不修改网格、分箱或真实量程。
     const QRectF area(0, 0, w, h);

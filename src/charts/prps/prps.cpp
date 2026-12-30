@@ -310,6 +310,20 @@ void PRPSChart::initializeGLObjects() {
     syncPhaseAmplitudePlaneDrawers();
 }
 
+void PRPSChart::copyReportView(const PRPSChart& source) {
+    viewCamera() = source.viewCamera();
+    if (source.m_adaptiveLayout)
+        m_adaptiveLayout = std::make_unique<AdaptiveLayout>(*source.m_adaptiveLayout);
+    adjustCameraForDisplayMode(width(), height(), false);
+}
+
+Coordinate3D::ChartMatrices PRPSChart::coordinateMatrices(const ChartMatrices& matrices) const {
+    auto axes = matrices;
+    if (m_adaptiveLayout && config().size > 0.0f && config().size != PRPSConstants::GL_AXIS_LENGTH)
+        axes.view.scale(PRPSConstants::GL_AXIS_LENGTH / config().size);
+    return axes;
+}
+
 void PRPSChart::paintGLObjects() {
     const auto matrices = chartMatrices();
     if (!m_adaptiveLayout) {
@@ -319,9 +333,7 @@ void PRPSChart::paintGLObjects() {
     }
 
     // 后墙左边的幅值刻度可能与前排脉冲重叠，文字最后合成，网格仍留在数据后面。
-    auto axes = matrices;
-    if (config().size > 0.0f && config().size != PRPSConstants::GL_AXIS_LENGTH)
-        axes.view.scale(PRPSConstants::GL_AXIS_LENGTH / config().size);
+    const auto axes = coordinateMatrices(matrices);
     paintCoordinateGeometry(axes);
     glDisable(GL_DEPTH_TEST);
     paintChartData(matrices);
@@ -367,7 +379,7 @@ void PRPSChart::paintChartData(const ChartMatrices& matrices) {
             m_pulseRenderer->draw(matrices.projection, matrices.view, zPositions,
                                   m_lineGroups.front()->renderSlot, static_cast<int>(m_lineGroups.size()),
                                   PRPSConstants::GL_AXIS_LENGTH, range.first, range.second,
-                                  isAdaptiveLayoutEnabled(), backgroundColor(), height() * devicePixelRatioF());
+                                  isAdaptiveLayoutEnabled(), backgroundColor(), height() * renderPixelRatio());
         }
     }
 
@@ -829,7 +841,7 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glLineWidth(1.0f);
     if (!m_pulseRenderer->drawEvents(matrices.projection, matrices.view, PRPSConstants::GL_AXIS_LENGTH,
-                                      isAdaptiveLayoutEnabled(), backgroundColor(), height() * devicePixelRatioF())) {
+                                      isAdaptiveLayoutEnabled(), backgroundColor(), height() * renderPixelRatio())) {
         m_staticEventsFailed = true;
         qWarning() << "静态 PRPS 绘制失败，CPU 快照仍完整保留";
         m_staticEmptyLabel->setText(QStringLiteral("事件绘制失败，完整数据仍已保留"));

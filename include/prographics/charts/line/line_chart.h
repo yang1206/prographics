@@ -201,8 +201,11 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    friend struct detail::ReportRenderer;
     QString cursorRow(int index, const Sample& sample) const;
     QStringList measurementRows() const;
+    std::optional<double> reportTimeCursor() const;
+    QVector<AxisTicks::Tick> reportTicks(int panel, Qt::Orientation axis) const;
     friend class LineChartOverlay;
     friend class LineChartLink;
     struct Interaction;

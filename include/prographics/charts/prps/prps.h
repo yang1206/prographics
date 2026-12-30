@@ -378,6 +378,9 @@ namespace ProGraphics {
       std::vector<float> amplitudes;
     };
 
+    friend struct detail::ReportRenderer;
+    void copyReportView(const PRPSChart& source);
+    ChartMatrices coordinateMatrices(const ChartMatrices& matrices) const;
     struct AdaptiveLayout;
     ChartMatrices eventMatrices(ChartMatrices matrices) const;
     QVector<AxisTicks::Tick> layoutTicks(char axis, bool withText) const;

@@ -184,9 +184,7 @@ void main() {
     {
       auto timing = measureRenderStage(RenderStage::Geometry);
       glDisable(GL_SCISSOR_TEST);
-      glClearColor(m_backgroundcolor.redF(), m_backgroundcolor.greenF(), m_backgroundcolor.blueF(),
-                   m_backgroundcolor.alphaF());
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      clearChart(m_backgroundcolor);
       if (renderOptions().geometry) {
         glEnable(GL_BLEND);
         m_program->bind();
@@ -203,12 +201,17 @@ void main() {
 
   }
 
+  void Coordinate3D::collectFittedLabels(QPainter& painter, const ChartMatrices& matrices, bool avoidLabelOverlap,
+                                         QVector<TextRenderer::ScreenLabel>& labels) const {
+    collectCoordinateLabels(painter, matrices, labels);
+    if (avoidLabelOverlap) fitLabels(labels, size());
+  }
+
   void Coordinate3D::paintCoordinateText(const ChartMatrices &matrices, bool avoidLabelOverlap) {
     if (renderOptions().text) {
       auto timing = measureRenderStage(RenderStage::Text);
       const auto collect = [&](QPainter &painter, QVector<TextRenderer::ScreenLabel> &labels) {
-        collectCoordinateLabels(painter, matrices, labels);
-        if (avoidLabelOverlap) fitLabels(labels, size());
+        collectFittedLabels(painter, matrices, avoidLabelOverlap, labels);
       };
       bool rebuilt = false;
       const bool cached = renderOptions().cachedText && m_textLayer &&
