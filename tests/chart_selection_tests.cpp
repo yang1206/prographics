@@ -31,6 +31,46 @@ void near(double actual, double expected) {
     }
 }
 
+void transparentHistogram() {
+    using ProGraphics::PRPDHistogramSnapshot;
+    ProGraphics::PRPDHistogramData data;
+    data.phaseBins = data.amplitudeBins = 2;
+    data.phaseEdges = {0, 180, 360};
+    data.amplitudeEdges = {-70, -35, 0};
+    data.counts = {0, 0, 0, 0};
+    ProGraphics::CountColorOptions colors;
+    colors.colorTable = {Qt::transparent};
+    colors.maximum = 4;
+    const auto empty = PRPDHistogramSnapshot::prepare(data, colors);
+    CHECK(empty && empty->empty());
+    data.counts = {1, 2, 1, 2};
+    const auto hidden = PRPDHistogramSnapshot::prepare(data, colors);
+    CHECK(hidden && !hidden->empty() && hidden->data().counts == data.counts);
+    colors.colorTable = {Qt::transparent, Qt::transparent, Qt::red};
+    const auto below = PRPDHistogramSnapshot::prepare(data, colors);
+    CHECK(below && !below->empty() && below->cell(1, 1)->count == 2);
+    if (!QApplication::arguments().contains("--gl")) return;
+    PRPDChart chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.setStaticColorLegendEnabled(false);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid() && chart.setStaticHistogram(hidden));
+    const auto blank = chart.grabFramebuffer();
+    CHECK(!blank.isNull() && chart.histogramCellAt(chart.plotRect().center()));
+    CHECK(chart.setStaticHistogram(below) && chart.grabFramebuffer() == blank);
+    data.counts[0] = 3;
+    CHECK(chart.setStaticHistogram(PRPDHistogramSnapshot::prepare(data, colors)));
+    const auto partial = chart.grabFramebuffer();
+    CHECK(partial != blank);
+    data.counts = {3, 0, 0, 0};
+    CHECK(chart.setStaticHistogram(PRPDHistogramSnapshot::prepare(data, colors)));
+    CHECK(chart.grabFramebuffer() == partial);
+    CHECK(chart.setStaticHistogram(hidden) && chart.grabFramebuffer() == blank);
+}
+
 class TrackingChart : public Coordinate2D {
 public:
     int presses = 0, moves = 0, releases = 0, wheels = 0, returns = 0;
@@ -466,6 +506,7 @@ void staticPrpdUsesSnapshotDataCoordinates() {
     CHECK(realtime);
     near(realtime->x(), 180);
     near(realtime->y(), -52.5);
+    transparentHistogram();
 }
 // Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
 void staticPrpdReusesUploadedInstances() {

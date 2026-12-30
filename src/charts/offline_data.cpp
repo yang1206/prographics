@@ -113,6 +113,13 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
     snapshot->m_data = std::move(data);
     if (remaining == 0) return snapshot;
     const auto& d = snapshot->m_data;
+    // 非零但全透明的分布仍有数据，保留一个空批次以区分空网格。
+    const auto& table = snapshot->m_colors.m_options.colorTable;
+    if (!table.empty() && std::all_of(table.begin(), table.end(), [](const QColor& c) { return c.alphaF() == 0; })) {
+        if (std::any_of(d.counts.begin(), d.counts.end(), [](auto n) { return n != 0; }))
+            snapshot->m_batches.emplace_back();
+        return snapshot;
+    }
     constexpr std::size_t batchSize = 65536;
     // 低频次常重复。最多预计算 1024 种原始 RGBA，小图按点数缩减，长尾仍按原色标精确计算。
     const auto upper = snapshot->m_colors.maximum();
@@ -140,9 +147,12 @@ PRPDHistogramSnapshot::Ptr PRPDHistogramSnapshot::prepare(PRPDHistogramData data
             const auto saturated = std::min(count, upper);
             transform.color = saturated <= paletteSize ? palette[static_cast<std::size_t>(saturated - 1)]
                                                        : rgba(snapshot->m_colors.color(count));
-            snapshot->m_batches.back().push_back(transform);
+            // 使用插值、量化后的实际透明度，保留半透明点及其绘制顺序。
+            if (transform.color.w() != 0) snapshot->m_batches.back().push_back(transform);
         }
     }
+    if (snapshot->m_batches.size() > 1 && snapshot->m_batches.back().empty())
+        snapshot->m_batches.pop_back();
     return snapshot;
 } catch (const std::bad_alloc&) {
     fail(error, QStringLiteral("准备分布快照所需内存不足"));

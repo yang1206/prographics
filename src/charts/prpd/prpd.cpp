@@ -944,6 +944,14 @@ void PRPDChart::paintStaticHistogram() {
     if (!m_staticHistogram || m_staticHistogram->empty() || !renderOptions().data || m_staticUploadFailed) return;
     auto timing = measureRenderStage(RenderStage::Data);
     const auto& batches = m_staticHistogram->m_batches;
+    // 全透明批次没有 GPU 实例；保留与正常点层一致的深度和混合状态。
+    if (batches.front().empty()) {
+        m_staticUploadDirty = false;
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        return;
+    }
     if (m_staticUploadDirty) {
         recordDiagnosticEvent(DiagnosticEvent::StaticUpload);
         // 静态重绘直接使用各批次的 VBO，实例转换数组只在本次上传期间复用。
@@ -1017,6 +1025,7 @@ std::optional<HistogramCell> PRPDChart::pickStaticHistogram(const QPointF& pos) 
     if (m_dataMode != ChartDataMode::StaticSnapshot || !m_staticHistogram || m_staticHistogram->empty() ||
         m_staticUploadDirty || m_staticUploadFailed || !renderOptions().data || !rect().contains(pos.toPoint()) ||
         (m_staticLegend->isVisible() && m_staticLegend->geometry().contains(pos.toPoint()))) return {};
+    if (m_staticHistogram->m_batches.front().empty()) return {};
 
     const auto matrix = camera().getProjectionMatrix() * camera().getViewMatrix();
     bool invertible = false;
