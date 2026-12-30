@@ -911,10 +911,21 @@ void PRPDChart::paintStaticHistogram() {
     const auto& batches = m_staticHistogram->m_batches;
     if (m_staticUploadDirty) {
         recordDiagnosticEvent(DiagnosticEvent::StaticUpload);
+        // 静态重绘直接使用各批次的 VBO，实例转换数组只在本次上传期间复用。
+        struct BatchRenderer final : Point2D {
+            using Staging = std::vector<InstanceData>;
+            bool upload(const std::vector<Transform2D>& batch, Staging& staging) {
+                m_instanceData.swap(staging);
+                const bool uploaded = prepareInstances(batch);
+                m_instanceData.swap(staging);
+                return uploaded;
+            }
+        };
+        BatchRenderer::Staging staging;
         for (std::size_t i = 0; i < batches.size(); ++i) {
-            auto renderer = std::make_unique<Point2D>();
+            auto renderer = std::make_unique<BatchRenderer>();
             renderer->initialize();
-            if (!renderer->prepareInstances(batches[i])) {
+            if (!renderer->upload(batches[i], staging)) {
                 m_staticUploadDirty = false;
                 m_staticUploadFailed = true;
                 m_staticRenderers.clear();
