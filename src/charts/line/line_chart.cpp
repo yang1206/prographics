@@ -270,6 +270,7 @@ struct LineChart::Layout {
     QHash<QString,qsizetype> seriesIndex;
     Coordinate2D::Config config;
     QSize widgetSize;
+    QVector<Range> seriesY;
     int legendHeight=0;
     Range x,y;
     qreal dpr=0;
@@ -395,6 +396,8 @@ bool LineChart::setSeries(QVector<Series> series) {
     QHash<QString,qsizetype> ids;
     ids.reserve(series.size());
     double xmin=std::numeric_limits<double>::infinity(), xmax=-xmin, ymin=xmin, ymax=-xmin;
+    QVector<Range> seriesY;
+    seriesY.reserve(series.size());
     qsizetype count=0;
     // 与调用方的外层容器分离，避免提交前持有的可写引用在之后改变序列 ID。
     for (const auto& s:series) {
@@ -413,6 +416,7 @@ bool LineChart::setSeries(QVector<Series> series) {
             low=std::min(low,y); high=std::max(high,y);
         }
         ymin=std::min(ymin,low); ymax=std::max(ymax,high);
+        seriesY.append(Range{low,high});
         if (m_panels && !s.y.isEmpty()) {
             bounds.append({expanded(xAt(s,0),previous,false),expanded(low,high,true)});
         } else if (m_panels) {
@@ -420,6 +424,7 @@ bool LineChart::setSeries(QVector<Series> series) {
         }
     }
     if (count && (!std::isfinite(xmax-xmin) || !std::isfinite(ymax-ymin))) return false;
+    m_layout->seriesY=std::move(seriesY);
     m_series=std::move(series);
     m_layout->seriesIndex=std::move(ids);
     if (m_legend) for (const auto& s : std::as_const(m_series)) m_legend->observe(s);
@@ -783,6 +788,12 @@ std::optional<LineChart::Sample> LineChart::nearestSample(QPointF pos,double rad
         if (m_panels && panel!=j) continue;
         const auto& s=m_series.at(j);
         if (!isDrawable(s) || s.y.isEmpty()) continue;
+        // Y 投影单调递减。沿用逐点投影和平方距离，保留边界及后序列等距优先规则。
+        const auto y=m_layout->seriesY.at(j);
+        const double top=toWidget({0,y.max},plot,range).y()-pos.y();
+        if (top>0 && top*top>distance) continue;
+        const double bottom=toWidget({0,y.min},plot,range).y()-pos.y();
+        if (bottom<0 && bottom*bottom>distance) continue;
         const double low=value.x()-dx, high=value.x()+dx;
         // 整条序列落在同一条竖线上时，水平距离无法进一步缩小搜索范围。
         const double firstX=xAt(s,0);

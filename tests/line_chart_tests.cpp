@@ -408,6 +408,27 @@ int main(int argc, char** argv) {
     CHECK(c.setSeries({uniform}));
     near(c.xRange().min,preservedX.min); near(c.yRange().max,preservedY.max);
 
+    // Exact vertical radius and ties must remain inclusive after a failed replacement.
+    LineChart::Series lower,upper,empty;
+    lower.id="low"; upper.id="high"; empty.id="empty";
+    lower.y={-3,-3,-3}; upper.y={3,3,3};
+    CHECK(c.setSeries({lower,empty,upper}));
+    CHECK(c.setViewRange({0,2},{-5,5}));
+    lower.y={8,8,8};
+    CHECK(!c.setSeries({lower,lower}));
+    for (double y : {-3.,3.}) {
+        const auto sample=c.mapFromChart({1,y}).value();
+        const auto pos=sample+QPointF(0,y<0?-8:8);
+        const double radius=std::abs(sample.y()-pos.y());
+        const auto exact=c.sampleAt(pos,radius);
+        CHECK(exact && exact->index==1 && exact->y==y);
+        CHECK(!c.sampleAt(pos,std::nextafter(radius,0.)));
+    }
+    lower.y=upper.y;
+    CHECK(c.setSeries({lower,upper}));
+    const auto tied=c.sampleAt(c.mapFromChart({1,3}).value(),1);
+    CHECK(tied && tied->seriesId==upper.id);
+
     // The irregular path uses actual sorted X values, including duplicate X.
     LineChart::Series irregular;
     irregular.id="irregular"; irregular.x={1,1.1,1.1,4,8}; irregular.y={1,2,7,-3,0};
