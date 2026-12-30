@@ -931,6 +931,39 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     }
 }
 
+// 所有静态线段都在 [0,size]³ 内。仅当八个角点严格位于同一个容差平面外侧时排除。
+static bool outsideEventCube(const QMatrix4x4& matrix, const QPointF& pos, double tolerance,
+                             int width, int height) {
+    if (width <= 0 || height <= 0 || tolerance >= std::min(width, height) ||
+        !std::isfinite(pos.x()) || !std::isfinite(pos.y())) return false;
+    constexpr float size = PRPSConstants::GL_AXIS_LENGTH;
+    double scale = 1.0;
+    for (int i = 0; i < 16; ++i) {
+        const double v = matrix.constData()[i];
+        if (!std::isfinite(v)) return false;
+        scale += std::abs(v) * size;
+    }
+    if (scale > std::numeric_limits<float>::max() / 16) return false;
+    // 使用原矩阵绝对值之和估算变换、线段裁剪和透视除法的舍入裕量，避免消去误差。
+    const double guard = 64 * std::numeric_limits<float>::epsilon() * scale;
+    const double left = 2 * (pos.x() - tolerance) / width - 1;
+    const double right = 2 * (pos.x() + tolerance) / width - 1;
+    const double bottom = 1 - 2 * (pos.y() + tolerance) / height;
+    const double top = 1 - 2 * (pos.y() - tolerance) / height;
+    bool before = true, after = true, below = true, above = true;
+    for (float x : {0.f, size}) for (float y : {0.f, size}) for (float z : {0.f, size}) {
+        const auto clip = matrix * QVector4D(x, y, z, 1.f);
+        const double w = clip.w();
+        if (w <= guard || w + clip.z() <= guard) return false;
+        before &= clip.x() < left * w - guard;
+        after  &= clip.x() > right * w + guard;
+        below  &= clip.y() < bottom * w - guard;
+        above  &= clip.y() > top * w + guard;
+        if (!before && !after && !below && !above) return false;
+    }
+    return true;
+}
+
 std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, double tolerance) const {
     if (m_dataMode != ChartDataMode::StaticSnapshot || !m_staticEvents || m_staticEventsFailed ||
         !renderOptions().data || !std::isfinite(tolerance) || tolerance < 0.0 || !rect().contains(pos.toPoint())) return {};
@@ -939,6 +972,8 @@ std::optional<StaticEventHit> PRPSChart::pickStaticEvent(const QPointF& pos, dou
     double bestDistance = tolerance * tolerance;
     double bestDepth = std::numeric_limits<double>::infinity();
     std::optional<StaticEventHit> result;
+    if (m_staticEvents->m_instances.size() >= 256 &&
+        outsideEventCube(matrix, pos, tolerance, width(), height())) return {};
     const auto& instances = m_staticEvents->m_instances;
     for (std::size_t i = 0; i < instances.size(); ++i) {
         const auto& instance = instances[i];

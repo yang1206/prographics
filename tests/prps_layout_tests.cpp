@@ -81,6 +81,25 @@ public:
     }
 };
 
+void checkLargeEventPicking() {
+    LayoutProbe chart;
+    chart.setViewport(1280, 720);
+    chart.setAdaptiveLayoutEnabled(true);
+    ProGraphics::PRPSEventSequenceData data;
+    data.events.assign(4096, {180.0, -35.0, 0.5, 123});
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare(std::move(data))));
+    for (int view = 0; view < 2; ++view) {
+        const auto inside = chart.project({3, 1.5f, 3});
+        const auto hit = chart.pickStaticEvent(inside, 0.5);
+        CHECK(hit && hit->index == 0);
+        const QPointF corner(1, 1);
+        CHECK(!chart.pickStaticEvent(corner, 1));
+        const auto distant = chart.pickStaticEvent(corner, 1e20);
+        CHECK(distant && distant->index == 0);
+        chart.rotateAndZoom();
+    }
+}
+
 void checkFraming(LayoutProbe& chart) {
     const auto m = chart.chartMatrices();
     const float aspect = static_cast<float>(chart.width()) / chart.height();
@@ -164,6 +183,7 @@ int main(int argc, char** argv) {
     const auto original = chart.camera();
     CHECK(chart.chartMatrices().view == original.getViewMatrix());
     chart.setTicksOffset('x', {0, 0, 0.75f});
+    checkLargeEventPicking();
     chart.setAdaptiveLayoutEnabled(true);
     CHECK(chart.isAdaptiveLayoutEnabled());
     checkFraming(chart);
