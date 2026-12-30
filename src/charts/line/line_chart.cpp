@@ -567,6 +567,9 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         return a.visible==b.visible && a.text==b.text && a.unit==b.unit && sameStyle(a.style,b.style,ignoreColor);
     };
     const auto& old=layout.config;
+    const double w=extent.width(),h=extent.height(),pad=std::min(8.0,std::min(w,h)/4);
+    const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
+    const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     // 网格显隐和颜色只影响几何绘制。线宽仍参与下方排版检查，给刻度留出间距。
     auto& grid=layout.config.grid.xy;
     const auto& next=current.grid.xy;
@@ -587,17 +590,33 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
        old.grid.xy.thickness==current.grid.xy.thickness && old.ticks.enabled==current.ticks.enabled &&
        old.ticks.x.visible==current.ticks.x.visible && old.ticks.y.visible==current.ticks.y.visible &&
        sameStyle(old.ticks.x.style,current.ticks.x.style) && sameStyle(old.ticks.y.style,current.ticks.y.style) &&
-       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x) && sameName(old.names.y,current.names.y,bool(m_panels))) {
-        // 通道颜色随数据帧变化时，标题位置和刻度不变。被裁掉的标题没有对应标签。
-        const auto& color=current.names.y.style.color;
-        if (old.names.y.style.color!=color) {
-            layout.config.names.y.style.color=color;
-            if (layout.yTitleIndex>=0) {
-                layout.labels[layout.yTitleIndex].color=color;
+       old.names.enabled==current.names.enabled && sameName(old.names.x,current.names.x)) {
+        const auto& name=current.names.y;
+        if (sameName(old.names.y,name,bool(m_panels))) {
+            // 通道颜色随数据帧变化时，标题位置和刻度不变。被裁掉的标题没有对应标签。
+            if (old.names.y.style.color!=name.style.color) {
+                layout.config.names.y.style.color=name.style.color;
+                if (layout.yTitleIndex>=0) {
+                    layout.labels[layout.yTitleIndex].color=name.style.color;
+                    invalidateCoordinateText();
+                }
+            }
+            return;
+        }
+        // 实时读数只改标题内容时，外框完全相同才可沿用原有间距和避让结果。
+        if (m_panels && layout.yTitleIndex>=0 && old.names.y.visible==name.visible &&
+            old.names.y.text.size()==name.text.size() && old.names.y.unit==name.unit &&
+            sameStyle(old.names.y.style,name.style)) {
+            auto& label=layout.labels[layout.yTitleIndex];
+            const QFontMetrics metrics(label.font,this);
+            const auto text=metrics.elidedText(title(name),Qt::ElideRight,titleWidth);
+            if (!text.isEmpty() && metrics.boundingRect(text)==label.bounds) {
+                layout.config.names.y=name;
+                label.text=text;
                 invalidateCoordinateText();
+                return;
             }
         }
-        return;
     }
     QScopedValueRollback<bool> guard(layout.updating,true);
     const auto cfg=current;
@@ -609,13 +628,10 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const auto xFont=fontOf(cfg.ticks.x.style),yFont=fontOf(cfg.ticks.y.style);
     const auto xNameFont=fontOf(cfg.names.x.style),yNameFont=fontOf(cfg.names.y.style);
     const QFontMetrics xMetrics(xFont,this),yMetrics(yFont,this),xNameMetrics(xNameFont,this),yNameMetrics(yNameFont,this);
-    const double w=extent.width(),h=extent.height(),pad=std::min(8.0,std::min(w,h)/4);
     const double stroke=std::max({cfg.axis.x.thickness,cfg.axis.y.thickness,cfg.grid.xy.thickness});
     const double gap=6+stroke/2,nameGap=6;
-    const auto title=[](const AxisName::NameConfig& name) { return name.text+(name.unit.isEmpty()?QString():" ("+name.unit+")"); };
     const QString xName=xNameMetrics.elidedText(title(cfg.names.x),Qt::ElideRight,int(w-2*pad));
     layout.legendHeight=legendHeight;
-    const int titleWidth=std::max(0,int(w-2*pad)-(legend ? 48 : 0));
     const QString yName=yNameMetrics.elidedText(title(cfg.names.y),Qt::ElideRight,titleWidth);
     bool showX=cfg.ticks.enabled && cfg.ticks.x.visible,showY=cfg.ticks.enabled && cfg.ticks.y.visible;
     bool showXName=cfg.names.enabled && cfg.names.x.visible && !xName.isEmpty();
