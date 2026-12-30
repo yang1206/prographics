@@ -728,10 +728,18 @@ void PRPSChart::setPhaseRange(float min, float max) {
         return;
     }
     if (min == m_phaseMin && max == m_phaseMax) return;
+    const int count = m_phasePoints;
+    const bool samePositions = CyclePhase::exactSampleFractions(count, m_phaseMin, m_phaseMax) &&
+                               CyclePhase::exactSampleFractions(count, min, max);
     m_phaseMin = min;
     m_phaseMax = max;
     setTicksRange('x', min, max, CyclePhase::tickStep(min, max));
-    recalculateLineGroups();
+    // setPhasePoint 会清空旧周期。刻度更新期间若重入并修改配置，沿用原重建路径。
+    if (!samePositions || count != m_phasePoints || min != m_phaseMin || max != m_phaseMax) {
+        recalculateLineGroups();
+    } else {
+        update();
+    }
 }
 
 void PRPSChart::setPhasePoint(int phasePoint) {

@@ -11,6 +11,16 @@ inline bool validRange(float min, float max) {
     return std::isfinite(min) && std::isfinite(max) && min < max;
 }
 
+// N 为 2 的幂，整数端点绝对值不超过 2^20 时，samplePhase 及减去下界的
+// 中间结果均为分母 N、分子绝对值不超过 2^51 的二进制分数，double 可精确表示。
+// 因此 toPosition 除以跨度后总是同一 i/N，首点也总是 +0。
+inline bool exactSampleFractions(int count, float min, float max) {
+    constexpr float limit = 1048576.0f;
+    return count > 0 && count <= (1 << 30) && (count & (count - 1)) == 0 &&
+           min < max && min >= -limit && max <= limit &&
+           std::trunc(min) == min && std::trunc(max) == max;
+}
+
 // 周期采样采用 [min, max)，末点不重复下一周期的起点。调用方保证 count > 0。
 inline double samplePhase(std::size_t index, std::size_t count, float min, float max) {
     return static_cast<double>(min) +

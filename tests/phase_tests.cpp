@@ -61,6 +61,31 @@ static void cycleEndpoints() {
     CHECK(!Phase::validRange(std::numeric_limits<float>::quiet_NaN(), 360));
 }
 
+static void exactPhasePositions() {
+    constexpr float limit = 1048576.0f;
+    CHECK(!Phase::exactSampleFractions(0, 0, 360));
+    CHECK(!Phase::exactSampleFractions(1000, 0, 360));
+    CHECK(!Phase::exactSampleFractions(1024, .5f, 360));
+    CHECK(!Phase::exactSampleFractions(1024, 0, limit + 1));
+    CHECK(!Phase::exactSampleFractions(1024, -limit - 1, 0));
+    CHECK(!Phase::exactSampleFractions(1024, 1, 1));
+    for (const auto [low, high] : std::vector<std::pair<float, float>>{
+             {0, 360}, {-180, 180}, {10, 370}, {-0.f, 1}, {-1, -0.f},
+             {-limit, limit}, {limit - 1, limit}, {-limit, -limit + 1}}) {
+        for (int n : {1, 2, 4096, 524288, 1 << 30}) {
+            CHECK(Phase::exactSampleFractions(n, low, high));
+            const auto check = [&](int i) {
+                const double phase = Phase::samplePhase(i, n, low, high);
+                const float x = Phase::toPosition(phase, low, high, 6);
+                CHECK(x == static_cast<float>(6.0 * i / n));
+                CHECK(!std::signbit(x));
+            };
+            for (int i = 0; i < n; i += (n > 524288 ? 65536 : 1)) check(i);
+            check(n - 1);
+        }
+    }
+}
+
 static void peakLocations() {
     // 不能整除的 7 个点分为 3 桶：[0,2)、[2,4)、[4,7)。
     const std::vector<float> data{-70, -40, -30, -60, -75, -65, -20};
@@ -110,6 +135,7 @@ static void resolutionDoesNotShiftPeaks() {
 
 int main() {
     cycleEndpoints();
+    exactPhasePositions();
     peakLocations();
     resolutionDoesNotShiftPeaks();
     std::cout << "Phase regression checks passed\n";
