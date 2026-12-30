@@ -222,6 +222,28 @@ void testPanels() {
     CHECK(grid.panelPlotRect(0).width()>grid.panelPlotRect(1).width());
     CHECK(grid.setPanelWeights({1,1,1,1},{1,2}));
     CHECK(grid.panelPlotRect(0).width()<grid.panelPlotRect(1).width());
+    auto* overlay=grid.findChild<QWidget*>(Qt::FindDirectChildrenOnly);
+    CHECK(overlay);
+    overlay->resize(grid.size()); // Hidden widgets defer resize events until the first render.
+    const auto timeImage=[&] {
+        QImage image(overlay->size(),QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        overlay->render(&image,{},{},QWidget::RenderFlags{});
+        return image;
+    };
+    grid.setTimeCursor({});
+    const auto blank=timeImage();
+    grid.setTimeCursor(10);
+    const auto left=timeImage();
+    CHECK(left!=blank);
+    grid.setTimeCursor(35);
+    CHECK(timeImage()!=left);
+    grid.setTimeCursor(43);
+    CHECK(timeImage()==blank);
+    grid.setTimeCursor(10);
+    CHECK(timeImage()==left);
+    grid.setTimeCursor({});
+    CHECK(timeImage()==blank);
     CHECK(grid.maximizePanel(3) && !grid.panelPlotRect(1).isValid());
     CHECK(grid.maximizePanel(-1) && grid.panelPlotRect(1).isValid());
     grid.clear();
