@@ -4,12 +4,58 @@
 #include "charts/coordinate/tick_reuse_p.h"
 #include <QApplication>
 #include <QImage>
+#include "prographics/charts/coordinate/axis_ticks.h"
 #include <QPainter>
 #include <cstdlib>
 #include <iostream>
 
 #define CHECK(x) do { if (!(x)) { std::cerr << __LINE__ << ": " << #x << '\n'; std::exit(1); } } while(false)
 using namespace ProGraphics;
+
+void checkTickChanges(QImage& probe) {
+    AxisTicks ticks;
+    ticks.initialize();
+    AxisTicks::Config cfg;
+    cfg.size=0.75f;
+    cfg.x.range=cfg.y.range=cfg.z.range={0,1,1};
+    QPainter painter(&probe);
+    auto collect=[&] {
+        ticks.setConfig(cfg);
+        QVector<TextRenderer::ScreenLabel> result;
+        ticks.collect(painter,{}, {},640,360,result);
+        return result;
+    };
+    const auto original=collect();
+    CHECK(original.size()==6);
+    cfg.y.range={2,4,1};
+    const auto changed=collect();
+    CHECK(changed.size()==7 && changed[2].text=="2.0" && changed[5].text=="0.0");
+    CHECK(changed[1].baseline==original[1].baseline && changed[6].baseline==original[5].baseline);
+    cfg.x.style.color=Qt::red;
+    cfg.y.visible=false;
+    cfg.z.customTicks=QVector<AxisTicks::Tick>{{0.5f,"Z"}};
+    const auto custom=collect();
+    CHECK(custom.size()==3 && custom[0].color==Qt::red && custom[2].text=="Z");
+    int calls=0;
+    cfg.x.formatter=[&](float){
+        QVector<TextRenderer::ScreenLabel> partial;
+        ticks.collect(painter,{}, {},640,360,partial);
+        CHECK(partial.size()==calls%2);
+        return QString::number(++calls);
+    };
+    CHECK(collect()[0].text=="1");
+    cfg.z.customTicks->first().text="new";
+    const auto refreshed=collect();
+    CHECK(refreshed[0].text=="3" && refreshed[2].text=="new" && calls==4);
+    cfg.x.formatter={}; cfg.z.customTicks.reset(); cfg.y.visible=true;
+    CHECK(collect().size()==7);
+    cfg.z.visible=false;
+    CHECK(collect().size()==5);
+    cfg.y.visible=false;
+    CHECK(collect().size()==2);
+    cfg.z.visible=true;
+    CHECK(collect().size()==4);
+}
 
 QImage canvas(QSize pixels,double dpr,int dpi) {
     QImage image(pixels,QImage::Format_RGBA8888_Premultiplied);
@@ -77,6 +123,7 @@ int main(int argc,char** argv) {
         auto expected=canvas(physical,dpr,dpi);
         { QPainter p(&expected); p.setRenderHint(QPainter::Antialiasing); renderer.render(p,matrix,matrix,logical.width(),logical.height()); }
         auto probe=canvas({1,1},dpr,dpi);
+        checkTickChanges(probe);
         QVector<TextRenderer::ScreenLabel> labels;
         { QPainter p(&probe); renderer.collect(p,matrix,matrix,logical.width(),logical.height(),labels); }
         CoordinateTextAtlas atlas;

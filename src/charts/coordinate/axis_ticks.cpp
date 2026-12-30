@@ -34,8 +34,30 @@ namespace ProGraphics {
   }
 
   void AxisTicks::setConfig(const Config &config) {
+    // 量程变化通常只影响 Y 轴。只有纯数值配置才复用 X 轴，保留格式化回调的调用次序与重入行为。
+    const auto numeric = [](const Config &c) {
+      return !c.x.formatter && !c.y.formatter && !c.z.formatter &&
+             !c.x.customTicks && !c.y.customTicks && !c.z.customTicks;
+    };
+    const auto &a = m_config.x;
+    const auto &b = config.x;
+    const bool reuseX = m_initialized && numeric(m_config) && numeric(config) &&
+        m_config.size == config.size && a.visible && b.visible &&
+        a.range.min == b.range.min && a.range.max == b.range.max && a.range.step == b.range.step &&
+        a.offset == b.offset && a.margin == b.margin && a.alignment == b.alignment &&
+        a.style.fontFamily == b.style.fontFamily && a.style.fontSize == b.style.fontSize &&
+        a.style.color == b.style.color && a.style.bold == b.style.bold && a.style.italic == b.style.italic;
     m_config = config;
-    updateTicks();
+    if (!reuseX) {
+      updateTicks();
+      return;
+    }
+    // 标签按 X、Y、Z 顺序追加。m_tickLabels 仅跟踪需要从尾部移除的 Y/Z 标签。
+    for (auto it = m_tickLabels.rbegin(); it != m_tickLabels.rend(); ++it)
+      m_textRenderer->removeLabel(*it);
+    m_tickLabels.clear();
+    updateAxisTicks('y', m_config.y);
+    updateAxisTicks('z', m_config.z);
   }
 
   void AxisTicks::collect(QPainter& painter,const QMatrix4x4& view,const QMatrix4x4& projection,
@@ -64,7 +86,8 @@ namespace ProGraphics {
         else if (axis=='y') position+=QVector3D(0,tick.position*m_config.size,0);
         else position+=QVector3D(0,0,tick.position*m_config.size);
         auto* label=m_textRenderer->addLabel(tick.text,position,config.style);
-        m_textRenderer->setAlignment(label,config.alignment); m_tickLabels.push_back(label);
+        m_textRenderer->setAlignment(label,config.alignment);
+        if (axis != 'x') m_tickLabels.push_back(label);
       }
       return;
     }
@@ -104,7 +127,7 @@ namespace ProGraphics {
 
       auto *label = m_textRenderer->addLabel(text, position, config.style);
       m_textRenderer->setAlignment(label, config.alignment);
-      m_tickLabels.push_back(label);
+      if (axis != 'x') m_tickLabels.push_back(label);
     }
   }
 
