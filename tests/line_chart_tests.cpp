@@ -69,6 +69,20 @@ void testLegendButtons() {
     CHECK(chart.setSeriesVisible("CH3",true) && !button->isChecked());
     button->click();
     CHECK(button->isChecked() && action->toolTip()==tip);
+
+    // A filter selects IDs, not button order. Retained actions keep their state.
+    button->click();
+    chart.setLegendEnabled(true, {"CH7","CH3","CH7","ch1","missing"});
+    CHECK(bar->actions().size()==2 && bar->actions().front()==action);
+    CHECK(bar->actions().back()->objectName()=="legend.CH7");
+    CHECK(chart.setSeries(batch) && !action->isChecked());
+    CHECK(bar->actions().size()==2);
+    chart.setLegendEnabled(true, {});
+    CHECK(chart.setSeries(batch) && bar->actions().isEmpty());
+    chart.setLegendEnabled(true);
+    CHECK(bar->actions().size()==batch.size());
+    for (int i=0;i<batch.size();++i)
+        CHECK(bar->actions().at(i)->objectName()=="legend."+batch.at(i).id);
 }
 
 void testPanels() {
