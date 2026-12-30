@@ -1,6 +1,7 @@
 #include "prographics/charts/prps/prps.h"
 #include "core/renderer/prps_renderer_p.h"
 #include "charts/adaptive_layout_p.h"
+#include "charts/coordinate/coordinate_theme_p.h"
 #include "charts/cycle_phase_p.h"
 #include "charts/offline_view_p.h"
 #include <QApplication>
@@ -99,6 +100,13 @@ PRPSChart::PRPSChart(QWidget* parent) : Coordinate3D(parent) {
     connect(&m_animationTimer, &QTimer::timeout, this, &PRPSChart::updatePRPSAnimation);
     m_recycledGroups.reserve(PRPSConstants::MAX_LINE_GROUPS);
     m_staticEmptyLabel = OfflineView::createStatusLabel(this, QStringLiteral("暂无事件数据"));
+}
+
+void PRPSChart::applyTheme(const ChartTheme& theme) {
+    if (m_realtimeCoordinateConfig) detail::applyCoordinateTheme(*m_realtimeCoordinateConfig, theme);
+    Coordinate3D::applyTheme(theme);
+    OfflineView::styleStatusLabel(m_staticEmptyLabel, theme);
+    layoutStaticOverlay();
 }
 
 PRPSChart::~PRPSChart() {

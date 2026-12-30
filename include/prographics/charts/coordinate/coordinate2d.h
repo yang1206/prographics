@@ -451,6 +451,8 @@ namespace ProGraphics {
     void selectionCleared();
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
+
     /// 返回逻辑像素绘图区。空矩形沿用 displayMode 和世界坐标边距。
     virtual QRectF layoutPlotRect() { return {}; }
     virtual void layoutGrid(Grid::Config&) const {}

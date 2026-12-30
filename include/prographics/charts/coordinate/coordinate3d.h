@@ -312,6 +312,8 @@ namespace ProGraphics {
     Camera camera() const { return m_camera; }
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
+
     // 同一帧的坐标、文字和图表数据共用一组矩阵，view 可包含图表的局部变换。
     struct ChartMatrices {
       QMatrix4x4 projection;

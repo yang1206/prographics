@@ -1,4 +1,5 @@
 #pragma once
+#include "prographics/charts/chart_theme.h"
 #include "prographics/charts/offline_data.h"
 #include "prographics/charts/coordinate/axis_ticks.h"
 #include "prographics/charts/coordinate/axis_name.h"
@@ -11,6 +12,11 @@ inline QLabel* createStatusLabel(QWidget* parent, const QString& text) {
     label->setStyleSheet(QStringLiteral("QLabel { color: white; background: #263448; padding: 8px; }"));
     label->hide();
     return label;
+}
+
+inline void styleStatusLabel(QLabel* label, const ChartTheme& theme) {
+    label->setStyleSheet(QStringLiteral("QLabel { color: %1; background: %2; padding: 8px; }")
+                             .arg(theme.panelText.name(QColor::HexArgb), theme.panelBackground.name(QColor::HexArgb)));
 }
 
 inline void centerStatusLabel(QLabel* label, const QSize& size) {

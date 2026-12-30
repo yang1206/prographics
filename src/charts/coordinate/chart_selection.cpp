@@ -69,7 +69,8 @@ namespace ProGraphics {
   // 普通的栅格子控件由 Qt 与现有 GL 纹理合成，拖动时仅使覆盖层局部失效。
   class SelectionOverlay final : public QWidget {
   public:
-    explicit SelectionOverlay(QWidget* parent) : QWidget(parent) {
+    explicit SelectionOverlay(Coordinate2D* parent) : QWidget(parent), m_chart(*parent) {
+      connect(parent, &BaseGLWidget::themeChanged, this, [this] { update(); });
       setAttribute(Qt::WA_TransparentForMouseEvents);
       setFocusPolicy(Qt::NoFocus);
     }
@@ -129,14 +130,15 @@ namespace ProGraphics {
       QPainter painter(this);
       painter.setRenderHint(QPainter::Antialiasing);
       painter.setClipRect(m_plot);
+      const auto& theme = m_chart.theme();
       if (!m_completed.isEmpty()) {
-        painter.setPen(QPen(QColor(104, 197, 255), 1.5));
-        painter.setBrush(QColor(104, 197, 255, 42));
+        painter.setPen(QPen(theme ? theme->selectionStroke : QColor(104, 197, 255), 1.5));
+        painter.setBrush(theme ? theme->selectionFill : QColor(104, 197, 255, 42));
         painter.drawPath(m_completed);
       }
       if (!m_lasso.isEmpty() || !m_rectangle.isEmpty()) {
-        painter.setPen(QPen(QColor(235, 248, 255), 1.5, Qt::DashLine));
-        painter.setBrush(QColor(104, 197, 255, 54));
+        painter.setPen(QPen(theme ? theme->selectionStroke : QColor(235, 248, 255), 1.5, Qt::DashLine));
+        painter.setBrush(theme ? theme->selectionFill : QColor(104, 197, 255, 54));
         painter.drawPath(m_lasso.isEmpty() ? m_rectangle : lassoPath(m_lasso));
       }
     }
@@ -164,6 +166,7 @@ namespace ProGraphics {
       update(dirty);
     }
 
+    const Coordinate2D& m_chart;
     QRectF m_projectedPlot, m_projectedData;
     QRectF m_plot;
     QPainterPath m_completed, m_rectangle;

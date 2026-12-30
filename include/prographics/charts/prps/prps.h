@@ -343,6 +343,7 @@ namespace ProGraphics {
     void rangeChanged(float min, float max);
 
   protected:
+    void applyTheme(const ChartTheme& theme) override;
     void initializeGLObjects() override;
 
     void paintGLObjects() override;

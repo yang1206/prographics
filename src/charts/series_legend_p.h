@@ -75,10 +75,16 @@ public:
         refresh(entry);
     }
 
-    void setTextColor(QColor color) {
-        if (color == textColor) return;
+    void setColors(QColor color, QColor background = {}, QColor border = {}) {
+        if (color == textColor && background == panelColor && border == borderColor) return;
         textColor = color;
-        const bool dark=color.lightness()>128;
+        panelColor = background;
+        borderColor = border;
+        const bool dark = color.lightness() > 128;
+        const auto fill = background.isValid() ? background.name(QColor::HexArgb)
+                                               : QString::fromLatin1(dark ? "#293b50" : "#e9eff6");
+        const auto edge = border.isValid() ? border.name(QColor::HexArgb)
+                                           : QString::fromLatin1(dark ? "#566c86" : "#a8b9cc");
         setStyleSheet(QStringLiteral(
             "QToolBar { border: 0; margin: 0; padding: 0; spacing: 4px; background: transparent; }"
             "QToolButton { color: %1; background: %2; border: 1px solid %3;"
@@ -87,7 +93,7 @@ public:
             "QToolButton:hover, QToolButton:focus { background: %6; border: 1px solid %7; }"
             "QToolButton:pressed { background: %3; }"
             "QToolButton:disabled { color: %5; background: transparent; border-color: %5; }")
-            .arg(color.name(), dark?"#293b50":"#e9eff6", dark?"#566c86":"#a8b9cc",
+            .arg(color.name(), fill, edge,
                  dark?"#a6b6c7":"#728196", dark?"#75879b":"#99a6b5",
                  dark?"#344e69":"#d9e8f9", dark?"#70bbff":"#006ac1"));
         for (auto& entry:entries) refresh(entry);
@@ -104,7 +110,7 @@ private:
     };
     std::optional<QSet<QString>> filter;
     QHash<QString,Entry> entries;
-    QColor textColor;
+    QColor textColor, panelColor, borderColor;
 
     void refresh(Entry& entry) {
         const bool visible = entry.allowed && entry.selected;

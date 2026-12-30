@@ -298,10 +298,23 @@ if (PROGRAPHICS_BUILD_TESTS)
     add_test(NAME ProGraphics.ChartSelection COMMAND ProGraphicsChartSelectionTests)
     set_tests_properties(ProGraphics.ChartSelection PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(ProGraphicsThemeTests tests/chart_theme_tests.cpp)
+    target_link_libraries(ProGraphicsThemeTests PRIVATE ProGraphics::ProGraphics)
+    add_test(NAME ProGraphics.Theme COMMAND ProGraphicsThemeTests)
+    set_tests_properties(ProGraphics.Theme PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(ProGraphicsPRPSLayoutTests tests/prps_layout_tests.cpp)
     target_link_libraries(ProGraphicsPRPSLayoutTests PRIVATE ProGraphics::ProGraphics)
     add_test(NAME ProGraphics.PRPSLayout COMMAND ProGraphicsPRPSLayoutTests)
     set_tests_properties(ProGraphics.PRPSLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    option(PROGRAPHICS_TEST_OPENGL "Run additional tests with a native OpenGL 4.1 context" OFF)
+    if (PROGRAPHICS_TEST_OPENGL)
+        add_test(NAME ProGraphics.ThemeGL COMMAND ProGraphicsThemeTests --gl)
+        add_test(NAME ProGraphics.ThemeGLShared COMMAND ProGraphicsThemeTests --gl --shared)
+        add_test(NAME ProGraphics.ChartSelectionGL COMMAND ProGraphicsChartSelectionTests --gl)
+        add_test(NAME ProGraphics.PRPSLayoutGL COMMAND ProGraphicsPRPSLayoutTests --gl)
+    endif ()
 
     # Manual, hardware-dependent measurement. Keep it outside the pass/fail test suite.
     add_executable(ProGraphicsBenchmark EXCLUDE_FROM_ALL tests/chart_benchmark.cpp)

@@ -20,6 +20,7 @@ target_compile_definitions(ProGraphicsPanels PRIVATE PROGRAPHICS_IMPORTS)
 
 # 单独添加主要文件
 list(APPEND EXAMPLE_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/theme_selector.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/mainwindow.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/mainwindow.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp"

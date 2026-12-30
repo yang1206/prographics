@@ -4,6 +4,7 @@
 
 #include "prographics/charts/coordinate/coordinate2d.h"
 #include "axis_name_reuse_p.h"
+#include "coordinate_theme_p.h"
 #include "core/renderer/coordinate_text_layer_p.h"
 #include "tick_reuse_p.h"
 
@@ -280,6 +281,12 @@ namespace ProGraphics {
     const auto view=m_camera.getViewMatrix(),projection=m_camera.getProjectionMatrix();
     if(m_nameSystem) m_nameSystem->collect(painter,view,projection,width(),height(),labels);
     if(m_tickSystem) m_tickSystem->collect(painter,view,projection,width(),height(),labels);
+  }
+
+  void Coordinate2D::applyTheme(const ChartTheme& theme) {
+    if (m_backgroundcolor != theme.background) setBackgroundColor(theme.background);
+    auto next = config();
+    if (detail::applyCoordinateTheme(next, theme)) setConfig(next);
   }
 
   void Coordinate2D::setConfig(const Config &config) {

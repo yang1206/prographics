@@ -1,4 +1,5 @@
 #include "offline_demo.h"
+#include "theme_selector.h"
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
 #include "prps_cycle_data.h"
@@ -40,6 +41,7 @@ QWidget* createOfflineDemo() {
     auto* charts = new QTabWidget(window);
     auto* prpd = new PRPDChart(charts);
     auto* prps = new PRPSChart(charts);
+    controls->addWidget(createThemeSelector(window, {prpd, prps}));
     prps->setBackgroundColor(Qt::white);
     TextRenderer::TextStyle style;
     style.fontFamily = window->font().family();

@@ -305,6 +305,7 @@ namespace ProGraphics {
         QRectF chartDataRect() const override;
         bool canStartSelectionAt(const QPointF& widgetPosition) const override;
 
+        void applyTheme(const ChartTheme& theme) override;
         void initializeGLObjects() override;
 
         void paintGLObjects() override;

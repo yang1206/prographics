@@ -298,6 +298,8 @@ void adaptiveDistribution() {
     press(chart, *chart.mapFromChart({90, -60}));
     release(chart, *chart.mapFromChart({270, -10}));
     checkRectangle(chart, 90, -60, 270, -10);
+    CHECK(chart.setTheme(ProGraphics::ChartTheme::light()));
+    checkRectangle(chart, 90, -60, 270, -10);
     for (const QSize size : {QSize(320, 480), QSize(736, 414), QSize(320, 180), QSize(960, 240)}) {
         chart.resize(size);
         chart.setConfig(chart.config()); // Hidden widgets defer resize events.

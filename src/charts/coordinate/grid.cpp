@@ -27,7 +27,7 @@ namespace ProGraphics {
       amplitude(amplitude) {
   }
 
-  Grid::SineWaveConfig::SineWaveConfig(bool visible, const QVector4D &color) : visible(visible), color(color) {
+  Grid::SineWaveConfig::SineWaveConfig(bool visible, const QVector4D &color) : SineWaveConfig(visible, 2.0f, color, 1.0f) {
   }
 
   // Grid::PlaneConfig 构造函数实现

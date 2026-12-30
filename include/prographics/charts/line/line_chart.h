@@ -82,6 +82,7 @@ signals:
     void cursorsChanged();
 
 protected:
+    void applyTheme(const ChartTheme& theme) override;
     void updateCoordinateLayout() override;
     void collectCoordinateText(QPainter& painter,QVector<TextRenderer::ScreenLabel>& labels) override;
     QRectF chartDataRect() const override;

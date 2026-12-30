@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "theme_selector.h"
 #include "stress_test_dialog.h"
 #include "offline_demo.h"
 #include "line_chart_demo.h"
@@ -372,6 +373,7 @@ void MainWindow::setupUI() {
     // 图表区域
     m_prpsChart = new ProGraphics::PRPSChart(central);
     m_prpdChart = new ProGraphics::PRPDChart(central);
+    controlLayout->insertWidget(0, createThemeSelector(controlWidget, {m_prpdChart, m_prpsChart}));
     connect(m_prpdAdaptiveLayoutCheck, &QCheckBox::toggled,
             m_prpdChart, &ProGraphics::PRPDChart::setAdaptiveLayoutEnabled);
     connect(m_prpsAdaptiveLayoutCheck, &QCheckBox::toggled,

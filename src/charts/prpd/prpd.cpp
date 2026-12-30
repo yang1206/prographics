@@ -2,6 +2,7 @@
 #include "prographics/core/graphics/primitive2d.h"
 #include "core/renderer/prpd_renderer_p.h"
 #include "prographics/utils/utils.h"
+#include "charts/coordinate/coordinate_theme_p.h"
 #include "charts/cycle_phase_p.h"
 #include "charts/offline_view_p.h"
 #include <QLabel>
@@ -34,6 +35,14 @@ PRPDChart::PRPDChart(QWidget* parent) : Coordinate2D(parent) {
     m_staticLegend = new CountColorLegend(this);
     m_staticLegend->hide();
     m_staticEmptyLabel = OfflineView::createStatusLabel(this, QStringLiteral("暂无分布数据"));
+}
+
+void PRPDChart::applyTheme(const ChartTheme& theme) {
+    if (m_realtimeCoordinateConfig) detail::applyCoordinateTheme(*m_realtimeCoordinateConfig, theme);
+    Coordinate2D::applyTheme(theme);
+    OfflineView::styleStatusLabel(m_staticEmptyLabel, theme);
+    m_staticLegend->setPanelColors(theme.panelBackground, theme.panelText);
+    layoutStaticOverlays();
 }
 
 PRPDChart::~PRPDChart() {

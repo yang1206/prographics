@@ -20,6 +20,12 @@ void CountColorLegend::setColorScale(const CountColorScale& scale) {
     updateGeometry();
     update();
 }
+void CountColorLegend::setPanelColors(const QColor& background, const QColor& text) {
+    if (!background.isValid() || !text.isValid() || (background == m_background && text == m_text)) return;
+    m_background = background;
+    m_text = text;
+    update();
+}
 QSize CountColorLegend::sizeHint() const {
     const QFontMetrics fm(font());
     int textWidth = fm.horizontalAdvance(m_scale.label());
@@ -29,8 +35,8 @@ QSize CountColorLegend::sizeHint() const {
 }
 void CountColorLegend::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(30, 38, 52, 230));
-    painter.setPen(Qt::white);
+    painter.fillRect(rect(), m_background);
+    painter.setPen(m_text);
     const QFontMetrics fm(font());
     painter.drawText(QRect(6, 4, width() - 12, fm.height()), Qt::AlignLeft, m_scale.label());
     const QRectF bar(8, fm.height() + 12, 14, std::max(1, height() - fm.height() * 2 - 24));

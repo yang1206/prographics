@@ -94,6 +94,7 @@ QPair<int,int> visibleSpan(qsizetype count,double min,double max,XAt xAt) {
 class LineChartOverlay final : public QWidget {
 public:
     explicit LineChartOverlay(LineChart& chart) : QWidget(&chart), m_chart(chart) {
+        connect(&chart, &BaseGLWidget::themeChanged, this, [this] { update(); });
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setFocusPolicy(Qt::NoFocus);
     }
@@ -117,7 +118,9 @@ protected:
             for (int i=0;i<2;++i) if (auto s=m_chart.cursor(i)) {
                 auto pos=m_chart.mapFromChart({s->x,s->y});
                 if (!pos) continue;
-                QColor color = i==0 ? QColor(255,214,92) : QColor(245,139,206);
+                const auto& theme = m_chart.theme();
+                const QColor color = i == 0 ? (theme ? theme->cursorA : QColor(255, 214, 92))
+                                            : (theme ? theme->cursorB : QColor(245, 139, 206));
                 p.setPen(QPen(color,1,Qt::DashLine));
                 p.drawLine(QPointF(pos->x(),plot.top()),QPointF(pos->x(),plot.bottom()));
                 p.drawLine(QPointF(plot.left(),pos->y()),QPointF(plot.right(),pos->y()));
@@ -139,8 +142,11 @@ private:
         box.moveLeft(std::clamp(box.left(),plot.left(),std::max(plot.left(),plot.right()-box.width())));
         box.moveTop(std::clamp(box.top(),plot.top(),std::max(plot.top(),plot.bottom()-box.height())));
         if (p) {
-            p->setPen(QColor(180,200,220)); p->setBrush(QColor(16,26,42,235));
-            p->drawRoundedRect(box,3,3); p->setPen(Qt::white);
+            const auto& theme = m_chart.theme();
+            p->setPen(theme ? theme->panelBorder : QColor(180, 200, 220));
+            p->setBrush(theme ? theme->panelBackground : QColor(16, 26, 42, 235));
+            p->drawRoundedRect(box, 3, 3);
+            p->setPen(theme ? theme->panelText : QColor(Qt::white));
             p->drawText(box.adjusted(7,4,-7,-4),Qt::AlignLeft | Qt::AlignVCenter,text);
         }
         return box;
@@ -151,7 +157,10 @@ private:
         const auto pos=m_chart.mapFromChart({s.x,s.y});
         if (!pos || !plot.contains(*pos)) return {};
         if (p) {
-            p->setPen(QPen(Qt::white,1.5)); p->setBrush(Qt::NoBrush); p->drawEllipse(*pos,5,5);
+            const auto& theme = m_chart.theme();
+            p->setPen(QPen(theme ? theme->titleText : QColor(Qt::white), 1.5));
+            p->setBrush(Qt::NoBrush);
+            p->drawEllipse(*pos, 5, 5);
         }
         const auto box=card(plot,reading(s),*pos+QPointF(14,18),p);
         const QRectF marker(*pos-QPointF(5,5),QSizeF(10,10));
@@ -366,6 +375,11 @@ void LineChart::clear() {
     if (m_legend) m_legend->resetEntries();
     setSeries({}); clearCursors();
 }
+void LineChart::applyTheme(const ChartTheme& theme) {
+    if (m_legend) m_legend->setColors(theme.panelText, theme.panelBackground, theme.panelBorder);
+    Coordinate2D::applyTheme(theme);
+}
+
 void LineChart::setLegendEnabled(bool enabled) { configureLegend(enabled,std::nullopt); }
 void LineChart::setLegendEnabled(bool enabled,const QStringList& ids) { configureLegend(enabled,ids); }
 void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
@@ -374,6 +388,7 @@ void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
     if (enabled) {
         if (!m_legend) {
             m_legend = new detail::SeriesLegend(this, [this] { visibilityChanged(); });
+            if (theme()) m_legend->setColors(theme()->panelText, theme()->panelBackground, theme()->panelBorder);
         }
         m_legend->restrictTo(std::move(ids));
         for (const auto& s : std::as_const(m_series)) m_legend->observe(s.id, s.name, s.color, s.visible);
@@ -471,7 +486,7 @@ void LineChart::updateCoordinateLayout() {
 void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRange,Range yRange) {
     auto* legend=m_panels ? nullptr : m_legend;
     // 工具栏样式和按钮的实际尺寸会随宿主及 DPI 变化，不能只按字体估算高度。
-    if (legend) legend->setTextColor(current.ticks.x.style.color);
+    if (legend && !theme()) legend->setColors(current.ticks.x.style.color);
     const int legendHeight=legend ? legend->sizeHint().height() : 0;
     const auto sameStyle=[](const TextRenderer::TextStyle& a,const TextRenderer::TextStyle& b,bool ignoreColor=false) {
         return a.fontFamily==b.fontFamily && a.fontSize==b.fontSize && a.bold==b.bold && a.italic==b.italic && (ignoreColor || a.color==b.color);
@@ -957,7 +972,7 @@ void LineChart::setTimeCursor(std::optional<double> x) {
 }
 
 void LineChart::paintTimeCursor(QPainter& painter) {
-    painter.setPen(QPen(Qt::lightGray,1,Qt::DashLine));
+    painter.setPen(QPen(theme() ? theme()->timeCursor : QColor(Qt::lightGray), 1, Qt::DashLine));
     m_panels->paintedTime=m_panels->timeLines(*this,&painter);
 }
 

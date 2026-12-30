@@ -1,4 +1,5 @@
 ﻿#include "prographics/charts/base/gl_widget.h"
+#include <QThread>
 
 namespace ProGraphics {
     QSurfaceFormat chartSurfaceFormat() {
@@ -24,6 +25,15 @@ namespace ProGraphics {
         makeCurrent();
         delete m_program;
         doneCurrent();
+    }
+
+    bool BaseGLWidget::setTheme(const ChartTheme& theme) {
+        if (QThread::currentThread() != thread() || !theme.isValid()) return false;
+        if (m_theme == theme) return true;
+        m_theme = theme;
+        applyTheme(*m_theme);
+        emit themeChanged();
+        return true;
     }
 
     void BaseGLWidget::initializeGL() {

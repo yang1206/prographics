@@ -9,10 +9,14 @@ public:
     explicit CountColorLegend(QWidget* parent = nullptr);
     void setColorScale(const CountColorScale& scale);
     const CountColorScale& colorScale() const { return m_scale; }
+    /// 只改变色标面板外观，不改变计数到颜色的映射。
+    void setPanelColors(const QColor& background, const QColor& text);
     QSize sizeHint() const override;
 protected:
     void paintEvent(QPaintEvent*) override;
 private:
+    QColor m_background{30, 38, 52, 230};
+    QColor m_text{Qt::white};
     CountColorScale m_scale;
     std::vector<CountColorTick> m_ticks;
 };
