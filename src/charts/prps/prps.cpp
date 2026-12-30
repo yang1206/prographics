@@ -292,6 +292,8 @@ void PRPSChart::initializeGLObjects() {
     m_staticEventsDirty = true;
     m_staticEventsFailed = false;
     for (auto& group : m_lineGroups) group->instanceBufferDirty = true;
+    // VAO 依赖创建时的上下文，重新初始化时不能沿用原绘制器。
+    m_phaseAmplitudePlaneDrawers.clear();
     syncPhaseAmplitudePlaneDrawers();
 }
 
@@ -405,13 +407,11 @@ void PRPSChart::clearPhaseAmplitudePlaneLines() {
 }
 
 void PRPSChart::syncPhaseAmplitudePlaneDrawers() {
-    m_phaseAmplitudePlaneDrawers.clear();
-
-    if (m_phaseAmplitudePlaneSpecs.empty()) {
-        return;
-    }
-
-    for (const auto& spec : m_phaseAmplitudePlaneSpecs) {
+    // 端点、颜色和线宽在每次绘制前按当前规格设置，只需增减末尾的绘制器。
+    const auto count = m_phaseAmplitudePlaneSpecs.size();
+    if (m_phaseAmplitudePlaneDrawers.size() > count) m_phaseAmplitudePlaneDrawers.resize(count);
+    for (auto i = m_phaseAmplitudePlaneDrawers.size(); i < count; ++i) {
+        const auto& spec = m_phaseAmplitudePlaneSpecs[i];
         auto ln = std::make_unique<Line2D>(
             QVector3D(0.0f, 0.0f, 0.0f),
             QVector3D(PRPSConstants::GL_AXIS_LENGTH, 0.0f, 0.0f),

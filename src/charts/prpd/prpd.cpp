@@ -72,6 +72,8 @@ void PRPDChart::initializeGLObjects() {
 
     m_cycleBuffer.data.reserve(PRPDConstants::MAX_CYCLES);
     m_cycleBuffer.binIndices.reserve(PRPDConstants::MAX_CYCLES);
+    // VAO 依赖创建时的上下文，重新初始化时不能沿用原绘制器。
+    m_amplitudeLineDrawers.clear();
     syncAmplitudeLineDrawers();
 }
 
@@ -175,13 +177,11 @@ void PRPDChart::clearAmplitudeLines() {
 }
 
 void PRPDChart::syncAmplitudeLineDrawers() {
-    m_amplitudeLineDrawers.clear();
-
-    if (m_amplitudeLineSpecs.empty()) {
-        return;
-    }
-
-    for (const auto& spec : m_amplitudeLineSpecs) {
+    // 端点、颜色和线宽在每次绘制前按当前规格设置，只需增减末尾的绘制器。
+    const auto count = m_amplitudeLineSpecs.size();
+    if (m_amplitudeLineDrawers.size() > count) m_amplitudeLineDrawers.resize(count);
+    for (auto i = m_amplitudeLineDrawers.size(); i < count; ++i) {
+        const auto& spec = m_amplitudeLineSpecs[i];
         auto ln = std::make_unique<Line2D>(
             QVector3D(0.0f, 0.0f, 0.0f),
             QVector3D(PRPDConstants::GL_AXIS_LENGTH, 0.0f, 0.0f),
