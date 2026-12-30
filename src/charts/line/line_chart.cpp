@@ -520,6 +520,7 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         if (sameName(old.names.y,name)) return;
         // 实时读数只改标题内容时，外框完全相同才可沿用原有间距和避让结果。
         if (m_panels && layout.yTitleIndex>=0 && old.names.y.visible==name.visible &&
+            old.names.y.text.size()==name.text.size() && old.names.y.unit==name.unit &&
             sameStyle(old.names.y.style,name.style)) {
             auto& label=layout.labels[layout.yTitleIndex];
             const QFontMetrics metrics(label.font,this);
