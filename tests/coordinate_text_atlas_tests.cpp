@@ -57,6 +57,60 @@ void checkTickChanges(QImage& probe) {
     CHECK(collect().size()==4);
 }
 
+static void checkChangedRows(double dpr,int dpi) {
+    const QSize pixels=QSize(960,540)*dpr;
+    QVector<TextRenderer::ScreenLabel> labels;
+    for(int i=0;i<100;++i) {
+        const auto text=QString::number(i);
+        labels.append({text,QFont(),Qt::white,{double(i)+3.25,65.75},{0,-20,63,24}});
+    }
+    CoordinateTextAtlas incremental,full;
+    auto compare=[&] {
+        full.forgetLabels();
+        CHECK(full.rebuild(labels,pixels,dpr,dpi,dpi,8192));
+        CHECK(incremental.rebuild(labels,pixels,dpr,dpi,dpi,8192));
+        const QRect used(0,0,full.image().width(),full.usedHeight());
+        CHECK(incremental.image().copy(used)==full.image().copy(used));
+    };
+    compare();
+    labels.last().text="new";
+    compare();
+    CHECK(incremental.firstChangedRow()>0);
+    labels[53].color=Qt::red;
+    compare();
+    labels[54].font.setItalic(true);
+    compare();
+    labels[55].baseline.rx()+=0.125;
+    compare();
+    labels[50].bounds.setWidth(129);
+    labels[51].text.clear();
+    compare();
+    labels.resize(44);
+    compare();
+    labels.first().text="first";
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    incremental.forgetLabels();
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    CHECK(incremental.rebuild({},pixels,dpr,dpi,dpi,8192));
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    CHECK(!incremental.rebuild(labels,pixels,dpr,dpi,dpi,16));
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    CHECK(incremental.rebuild(labels,pixels,dpr,dpi+10,dpi,8192));
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    CHECK(incremental.rebuild(labels,pixels,dpr+0.125,dpi,dpi,8192));
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    QFont::insertSubstitution("TestAtlasFamily","Arial");
+    compare();
+    CHECK(incremental.firstChangedRow()==0);
+    QFont::removeSubstitutions("TestAtlasFamily");
+}
+
 QImage canvas(QSize pixels,double dpr,int dpi) {
     QImage image(pixels,QImage::Format_RGBA8888_Premultiplied);
     image.setDevicePixelRatio(dpr);
@@ -109,6 +163,7 @@ int main(int argc,char** argv) {
     checkAlternatingLayouts();
     for(double dpr:{1.0,1.5,2.0}) for(int dpi:{96,120}) {
         const QSize logical(640,360),physical=logical*dpr;
+        checkChangedRows(dpr,dpi);
         TextRenderer renderer;
         TextRenderer::TextStyle style; style.fontSize=12;
         auto* first=renderer.addLabel("0.0",{-0.8f,-0.72f,0},style);
