@@ -136,12 +136,43 @@ void checkPrpdReset(const QString& directory) {
         chart.addCycleData(tail); // One active cell beyond the next, smaller table.
     }
 }
+static void checkExplicitGridTransition() {
+    ProGraphics::PRPDChart chart;
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640,360);
+    auto options=chart.renderOptions();
+    options.text=false; options.data=false;
+    chart.setRenderOptions(options);
+    chart.show(); settle();
+    CHECK(chart.isValid());
+    const auto regular=chart.config();
+    const auto original=chart.grabFramebuffer();
+    auto cfg=regular;
+    using Ticks=QVector<ProGraphics::AxisTicks::Tick>;
+    cfg.ticks.x.customTicks=Ticks{{0.25f,"X"}};
+    cfg.ticks.y.customTicks=Ticks{};
+    chart.setConfig(cfg);
+    const auto one=chart.grabFramebuffer();
+    cfg.ticks.y.customTicks=Ticks{{0.3f,"Y"},{0.8f,"Y2"}};
+    chart.setConfig(cfg);
+    const auto many=chart.grabFramebuffer();
+    CHECK(!many.isNull() && one!=many);
+    cfg.ticks.x.customTicks=Ticks{};
+    cfg.ticks.y.customTicks=Ticks{};
+    chart.setConfig(cfg);
+    const auto empty=chart.grabFramebuffer();
+    CHECK(empty!=one && empty!=many);
+    chart.setConfig(regular);
+    CHECK(chart.grabFramebuffer()==original);
+}
+
 int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
     QApplication app(argc,argv); app.setQuitOnLastWindowClosed(false);
     checkLinkedPanelLabels();
     if(argc>1) {
+        checkExplicitGridTransition();
         const QString directory=QString::fromLocal8Bit(argv[1]); CHECK(QDir().mkpath(directory)); QJsonArray observations;
         checkPrpdReset(directory);
         struct Case { const char* name; QSize size; int font; Chart::Range x,y; };
