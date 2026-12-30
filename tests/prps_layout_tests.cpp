@@ -158,6 +158,64 @@ void checkFraming(LayoutProbe& chart) {
     }
 }
 
+void checkPulseStyle(bool render) {
+    using Mode = ProGraphics::PRPSChart::PulseColorMode;
+    LayoutProbe chart;
+    CHECK(chart.pulseColorMode() == Mode::Classic && chart.pulseLineWidth() == 0.f);
+    chart.setPulseColorMode(Mode::Gradient);
+    chart.setPulseLineWidth(3.f);
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.setPulseColorMode(static_cast<Mode>(99));
+    for (float width : {-1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+        chart.setPulseLineWidth(width);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    CHECK(chart.setStaticEvents(ProGraphics::PRPSEventSnapshot::prepare({})));
+    chart.setAdaptiveLayoutEnabled(false);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    chart.useRealtimeData();
+    chart.setAdaptiveLayoutEnabled(true);
+    CHECK(chart.pulseColorMode() == Mode::Gradient && chart.pulseLineWidth() == 3.f);
+    if (!render) return;
+
+    chart.pause(false);
+    chart.setFixedRange(-80, 0);
+    chart.setPhasePoint(8);
+    chart.setDisplayLineCount(0);
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(760, 420);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    chart.addCycleData({-80, -50, -40, -30, -20, -10, 0, -80});
+    const auto gradient = chart.grabFramebuffer();
+    chart.setPulseColorMode(Mode::Classic);
+    const auto classic = chart.grabFramebuffer();
+    CHECK(!classic.isNull() && classic != gradient);
+    chart.setPulseLineWidth(1.f);
+    CHECK(chart.grabFramebuffer() != classic);
+    chart.setPulseLineWidth(3.f);
+
+    // 在每根竖线的上下两段读取实际像素，与原版 HSV 按峰值着色的结果比较。
+    for (int i = 1; i <= 6; ++i) {
+        const float height = (i + 2) / 8.f;
+        const auto expected = ProGraphics::calculateColor(height);
+        for (float part : {0.25f, 0.75f}) {
+            const auto point = chart.project({6.f * i / 8, 6.f * height * part, 6.f}) * chart.devicePixelRatioF();
+            bool match = false;
+            for (int x = int(point.x()) - 2; x <= int(point.x()) + 2; ++x) {
+                const auto actual = classic.pixelColor(x, int(point.y()));
+                match |= std::abs(actual.redF() - expected.x()) < .005 &&
+                         std::abs(actual.greenF() - expected.y()) < .005 &&
+                         std::abs(actual.blueF() - expected.z()) < .005;
+            }
+            CHECK(match);
+        }
+    }
+    chart.setPulseColorMode(Mode::Gradient);
+    CHECK(chart.grabFramebuffer() == gradient);
+}
+
 // Run with --gl on a native platform with OpenGL 4.1. The normal CTest uses offscreen.
 void checkStaticEventReuse() {
     LayoutProbe chart;
@@ -181,6 +239,14 @@ void checkStaticEventReuse() {
     CHECK(chart.setStaticEvents(first)); // First upload still pending.
     const auto image = chart.grabFramebuffer();
     CHECK(!image.isNull() && chart.renderDiagnostics().staticUploads == 1);
+    CHECK(chart.pulseLineWidth() == 0.f);
+    chart.setPulseColorMode(ProGraphics::PRPSChart::PulseColorMode::Gradient);
+    CHECK(chart.grabFramebuffer() != image);
+    chart.setPulseColorMode(ProGraphics::PRPSChart::PulseColorMode::Classic);
+    chart.setPulseLineWidth(4.f);
+    CHECK(chart.grabFramebuffer() != image);
+    chart.setPulseLineWidth(0.f);
+    CHECK(chart.grabFramebuffer() == image && chart.renderDiagnostics().staticUploads == 1);
     checkFirst();
     CHECK(chart.setStaticEvents(first));
     CHECK(chart.grabFramebuffer() == image);
@@ -455,6 +521,7 @@ int main(int argc, char** argv) {
     CHECK(chart.config().ticks.x.offset == QVector3D(0, 0, 0.75f));
 
     checkDisplayLineCount(app.arguments().contains("--gl"));
+    checkPulseStyle(app.arguments().contains("--gl"));
     chart.setDisplayMode(ProGraphics::Coordinate3D::DisplayMode3D::BestFit);
     chart.rotateAndZoom();
     const auto manualView = chart.chartMatrices().view;

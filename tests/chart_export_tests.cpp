@@ -257,6 +257,15 @@ bool phases(const QTemporaryDir& dir) {
         }
     CHECK(pd.setStaticHistogram(PRPDHistogramSnapshot::prepare(data)));
     CHECK(ps.setStaticEvents(PRPSEventSnapshot::prepare(Demo::cycleExample())));
+    QImage classic, gradient;
+    CHECK(success(ChartExport::toImage(ps, classic, options)));
+    ps.setPulseColorMode(PRPSChart::PulseColorMode::Gradient);
+    CHECK(success(ChartExport::toImage(ps, gradient, options)) && gradient != classic);
+    ps.setPulseColorMode(PRPSChart::PulseColorMode::Classic);
+    ps.setPulseLineWidth(4.f);
+    CHECK(success(ChartExport::toImage(ps, frame, options)) && frame != classic && frame != gradient);
+    ps.setPulseLineWidth(0.f);
+    CHECK(success(ChartExport::toImage(ps, frame, options)) && frame == classic);
     options.title = QStringLiteral("相位分布");
     // 已初始化的实时应用在调用后应保留原上下文，且不丢弃原来已上传的数据。
     pd.setAttribute(Qt::WA_DontShowOnScreen);

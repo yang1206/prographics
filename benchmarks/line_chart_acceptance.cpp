@@ -1,6 +1,7 @@
 ﻿#include "line_chart_acceptance.h"
 #include "line_chart_demo.h"
 #include "demo_page.h"
+#include "prographics/charts/prps/prps.h"
 #include "mainwindow.h"
 #include <QLineEdit>
 #include <QListWidget>
@@ -559,6 +560,25 @@ private:
         axisChecks();
         galleryChecks();
     }
+    void pulseControls(DemoPage* page) {
+        using PRPS = ProGraphics::PRPSChart;
+        auto* ps = page->findChild<PRPS*>();
+        auto* mode = page->findChild<QComboBox*>("pulseColorMode");
+        auto* width = page->findChild<QSpinBox*>("pulseLineWidth");
+        page->setOptionsVisible(true);
+        check(ps && mode && width && mode->isVisible() && width->isVisible(), "PRPS style controls");
+        if (!ps || !mode || !width) return;
+        check(ps->isAdaptiveLayoutEnabled() && ps->pulseColorMode() == PRPS::PulseColorMode::Classic,
+              "adaptive PRPS uses classic colors");
+        mode->setCurrentIndex(1);
+        width->setValue(3);
+        check(ps->isAdaptiveLayoutEnabled() && ps->pulseColorMode() == PRPS::PulseColorMode::Gradient &&
+              ps->pulseLineWidth() == 3, "PRPS style independent of layout");
+        mode->setCurrentIndex(0);
+        width->setValue(0);
+        check(ps->pulseColorMode() == PRPS::PulseColorMode::Classic && ps->pulseLineWidth() == 0,
+              "restore native PRPS strokes");
+    }
     void galleryChecks() {
         auto* filter = window->findChild<QLineEdit*>("filter");
         filter->setText("PRPS");
@@ -579,12 +599,12 @@ private:
         theme->click();
         check(chart->theme() && chart->theme()->cursorA == ProGraphics::ChartTheme::dark().cursorA,
               "theme switch also updates existing hidden pages");
-        navigate("live");
+        pulseControls(navigate("live"));
         QTimer::singleShot(500, this, [this, theme, hiddenCount, rolling] {
             check(lineDemoFeedStats(rolling).submitted == hiddenCount, "hidden page stops submitting samples");
             window->grab().save(reportPath + ".live.png");
             theme->click();
-            navigate("offline");
+            pulseControls(navigate("offline"));
             QTimer::singleShot(500, this, [this] {
                 window->grab().save(reportPath + ".offline.png");
                 auto* stress = navigate("stress");

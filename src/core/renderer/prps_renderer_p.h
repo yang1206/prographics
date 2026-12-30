@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QOpenGLTexture>
 #include <QOpenGLFunctions_4_1_Core>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -18,6 +19,13 @@ namespace ProGraphics {
 class PRPSRenderer final : protected QOpenGLFunctions_4_1_Core {
 public:
     static constexpr int SlotCount = 80;
+
+    struct Style {
+        bool gradient;
+        float lineWidth;
+        const QColor& background;
+        QSizeF viewport;
+    };
 
     int rowCapacity() const { return m_rowCapacity; }
 
@@ -44,11 +52,10 @@ public:
         return true;
     }
 
-    bool drawEvents(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength,
-                    bool gradient, const QColor& background, float viewportHeight) {
+    bool drawEvents(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength, const Style& style) {
         if (m_eventBatches.empty()) return true;
         if (!m_program.bind()) return false;
-        setView(projection, view, axisLength, gradient, background, viewportHeight);
+        setView(projection, view, axisLength, style, 1.0f);
         m_program.setUniformValue(m_phaseCountLocation, 0);
         m_eventVao.bind();
         for (const auto& batch : m_eventBatches) {
@@ -58,7 +65,7 @@ public:
                 return false;
             }
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(PRPSEventSnapshot::Instance), nullptr);
-            glDrawArraysInstanced(GL_LINES, 0, 2, batch.count);
+            drawPulses(batch.count);
             batch.buffer->release();
         }
         m_eventVao.release();
@@ -124,10 +131,10 @@ public:
 
     void draw(const QMatrix4x4& projection, const QMatrix4x4& view,
               const std::array<float, SlotCount>& zPositions, int firstSlot, int slotCount,
-              float axisLength, float minimum, float maximum, bool gradient, const QColor& background, float viewportHeight) {
+              float axisLength, float minimum, float maximum, const Style& style) {
         if (slotCount <= 0 || slotCount > SlotCount || firstSlot < 0 || firstSlot >= SlotCount ||
             m_rowCapacity <= 0 || !m_program.bind()) return;
-        setView(projection, view, axisLength, gradient, background, viewportHeight);
+        setView(projection, view, axisLength, style, 2.0f);
         m_program.setUniformValue(m_phaseCountLocation, m_phaseCount);
         m_program.setUniformValue(m_rangeLocation, QVector2D(minimum, maximum));
         glUniform2d(m_scaleLocation, double(axisLength) / m_phaseCount, double(axisLength) / (double(maximum) - minimum));
@@ -158,7 +165,6 @@ public:
             return;
         }
         if (checkOverlap) m_samples.bind(0);
-        glLineWidth(gradient ? 1.0f : m_realtimeWidth);
         // 活动周期按时间占据连续环形槽，跨尾部时拆成两段。
         const int firstCount = std::min(slotCount, SlotCount - firstSlot);
         drawSegment(firstSlot, firstCount);
@@ -174,20 +180,31 @@ private:
         std::unique_ptr<QOpenGLBuffer> buffer;
         GLsizei count = 0;
     };
-    void setView(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength, bool gradient,
-                 const QColor& background, float viewportHeight) {
+    void setView(const QMatrix4x4& projection, const QMatrix4x4& view, float axisLength, const Style& style,
+                 float nativeWidth) {
+        // 默认走原生线段。只有显式请求的宽度超出驱动能力时，才在屏幕空间展开为四边形。
+        m_expandLines = style.lineWidth > m_widthRange[1] && !style.viewport.isEmpty();
+        QVector2D halfWidthNdc;
+        if (m_expandLines) {
+            halfWidthNdc = QVector2D(float(style.lineWidth / style.viewport.width()),
+                                     float(style.lineWidth / style.viewport.height()));
+        } else {
+            const float width = style.lineWidth > 0 ? style.lineWidth : nativeWidth;
+            glLineWidth(std::clamp(width, m_widthRange[0], m_widthRange[1]));
+        }
+        m_program.setUniformValue(m_halfWidthLocation, halfWidthNdc);
         m_program.setUniformValue(m_projectionLocation, projection);
         m_program.setUniformValue(m_viewLocation, view);
         m_program.setUniformValue(m_axisLengthLocation, axisLength);
-        m_program.setUniformValue(m_gradientLocation, gradient);
-        if (gradient) {
+        m_program.setUniformValue(m_gradientLocation, style.gradient);
+        if (style.gradient) {
             // 像素高度还需除以各脉冲的透视 w。接近俯视时不补偿。
             const float vertical = view(1, 1);
             const bool upright = vertical > .2f * std::abs(view(2, 1));
-            const float pixels = upright ? projection(1, 1) * vertical * viewportHeight * .5f : 0.f;
+            const float pixels = upright ? projection(1, 1) * vertical * float(style.viewport.height()) * .5f : 0.f;
             m_program.setUniformValue(m_pixelScaleLocation, pixels);
-            const auto blue = background.lightnessF() < 0.5f ? QVector3D(0.30f, 0.50f, 0.77f)
-                                                              : QVector3D(0.23f, 0.34f, 0.54f);
+            const auto blue = style.background.lightnessF() < 0.5f ? QVector3D(0.30f, 0.50f, 0.77f)
+                                                                    : QVector3D(0.23f, 0.34f, 0.54f);
             m_program.setUniformValue(m_blueLocation, blue);
         }
     }
@@ -196,7 +213,7 @@ private:
         if (m_initialized) return true;
         if (m_failed) return false;
         if (!initializeOpenGLFunctions()) return false;
-        m_realtimeWidth = std::min(2.0f, currentLineWidthRange()[1]);
+        m_widthRange = currentLineWidthRange();
         const char* vertexShader = R"(
             #version 410 core
             layout (location = 0) in vec3 sampleData;
@@ -213,6 +230,7 @@ private:
             uniform int rowCounts[80];
             uniform float zPositions[80];
             uniform bool gradient;
+            uniform vec2 halfWidthNdc;
             uniform float pixelScale;
             out vec4 vertexColor;
             out float level;
@@ -260,20 +278,28 @@ private:
                     y = min(axisLength, float((double(amplitude) - amplitudeRange.x) * scale.y));
                     height = y / axisLength;
                 }
-                level = gl_VertexID == 0 ? base / axisLength : height;
-                gl_Position = projection * view * vec4(x, gl_VertexID == 0 ? base : y, z, 1.0);
+                bool top = (gl_VertexID & 1) != 0;
+                level = top ? height : base / axisLength;
+                gl_Position = projection * view * vec4(x, top ? y : base, z, 1.0);
                 float t = 4.0 * height;
                 vec3 rgb = clamp(vec3(t - 2.0, 2.0 - abs(t - 2.0), 2.0 - t), 0.0, 1.0);
                 float alpha = gradient ? (phaseCount == 0 ? 0.90 : 1.0) : min(1.0, 0.3 + height * (0.7 / 0.3));
                 if (phaseCount > 0 && z < 2.0) alpha = z / 2.0;
                 // 亚像素竖线按覆盖率混合，避免密集的低幅值脉冲在矮窗口产生明暗条纹。
                 if (gradient && base == 0.0 && y > 0.0 && pixelScale > 0.0) {
-                    float baseW = gl_Position.w + (gl_VertexID == 1 ? y * view[1][2] : 0.0);
+                    float baseW = gl_Position.w + (top ? y * view[1][2] : 0.0);
                     if (y * pixelScale < baseW) {
                         alpha *= y * pixelScale / baseW;
-                        if (gl_VertexID == 1)
+                        if (top)
                             gl_Position.y += (baseW / pixelScale - y) * projection[1][1] * view[1][1];
                     }
+                }
+                if (halfWidthNdc.x > 0.0) {
+                    // 透视除法后幅值轴在像素空间的法向，两端等宽，保留原始深度。
+                    vec4 axis = projection * view[1];
+                    vec2 d = (axis.xy * gl_Position.w - gl_Position.xy * axis.w) / halfWidthNdc;
+                    vec2 normal = vec2(-d.y, d.x) * inversesqrt(max(dot(d, d), 1e-20));
+                    gl_Position.xy += (gl_VertexID < 2 ? -1.0 : 1.0) * normal * halfWidthNdc * gl_Position.w;
                 }
                 vertexColor = vec4(rgb, alpha);
             }
@@ -317,6 +343,7 @@ private:
         m_rangeLocation = m_program.uniformLocation("amplitudeRange");
         m_scaleLocation = m_program.uniformLocation("scale");
         m_gradientLocation = m_program.uniformLocation("gradient");
+        m_halfWidthLocation = m_program.uniformLocation("halfWidthNdc");
         m_pixelScaleLocation = m_program.uniformLocation("pixelScale");
         m_blueLocation = m_program.uniformLocation("blue");
         m_vbo.setUsagePattern(QOpenGLBuffer::DynamicDraw);
@@ -351,7 +378,12 @@ private:
         glVertexAttribPointer(0, m_rowCapacity == m_phaseCount ? 1 : 2, GL_FLOAT, GL_FALSE,
                               m_stride, reinterpret_cast<void*>(offset));
         m_program.setUniformValue(m_firstSlotLocation, slot);
-        glDrawArraysInstanced(GL_LINES, 0, 2, instances);
+        drawPulses(instances);
+    }
+
+    void drawPulses(int count) {
+        if (m_expandLines) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
+        else glDrawArraysInstanced(GL_LINES, 0, 2, count);
     }
 
     QOpenGLShaderProgram m_program;
@@ -359,7 +391,8 @@ private:
     QOpenGLBuffer m_vbo;
     QOpenGLTexture m_samples{QOpenGLTexture::TargetBuffer};
     bool m_canReadRows = false;
-    float m_realtimeWidth = 1.0f;
+    std::array<GLfloat, 2> m_widthRange{1.0f, 1.0f};
+    bool m_expandLines = false;
     QOpenGLVertexArrayObject m_eventVao;
     std::vector<EventBatch> m_eventBatches;
     std::vector<QVector2D> m_peaks;
@@ -378,6 +411,7 @@ private:
     int m_rangeLocation = -1;
     int m_scaleLocation = -1;
     int m_gradientLocation = -1;
+    int m_halfWidthLocation = -1;
     int m_pixelScaleLocation = -1;
     int m_blueLocation = -1;
     int m_axisLengthLocation = -1;

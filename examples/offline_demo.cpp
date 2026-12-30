@@ -14,6 +14,7 @@
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
 #include "prps_cycle_data.h"
+#include "prps_style_controls.h"
 
 using namespace ProGraphics;
 
@@ -53,6 +54,8 @@ DemoPage* createOfflineDemo() {
         QStringLiteral("调整窗口或拖动旋转，观察相位、幅值和右侧序列轴。取消勾选可对比原布局。"));
     window->options->addWidget(adaptiveLayoutCheck);
     QObject::connect(adaptiveLayoutCheck, &QCheckBox::toggled, prps, &PRPSChart::setAdaptiveLayoutEnabled);
+    auto* pulses = new Demo::PulseControls(prps);
+    window->options->addWidget(pulses);
     auto* tooltipCheck = new QCheckBox(QStringLiteral("悬浮提示"), window);
     auto* legendCheck  = new QCheckBox(QStringLiteral("颜色分度条"), window);
     tooltipCheck->setChecked(prpd->isStaticTooltipEnabled());
@@ -89,6 +92,7 @@ DemoPage* createOfflineDemo() {
         exportPs->setVisible(tab == 1);
         prpdLayoutCheck->setVisible(tab == 0);
         adaptiveLayoutCheck->setVisible(tab == 1);
+        pulses->setVisible(tab == 1);
         tooltipCheck->setVisible(tab == 0);
         legendCheck->setVisible(tab == 0);
         selectionControls->setVisible(tab == 0);

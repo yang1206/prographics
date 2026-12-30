@@ -119,6 +119,18 @@ PRPSChart::~PRPSChart() {
     doneCurrent();
 }
 
+void PRPSChart::setPulseColorMode(PulseColorMode mode) {
+    if (mode == m_pulseColorMode || (mode != PulseColorMode::Classic && mode != PulseColorMode::Gradient)) return;
+    m_pulseColorMode = mode;
+    update();
+}
+
+void PRPSChart::setPulseLineWidth(float pixels) {
+    if (!std::isfinite(pixels) || pixels < 0.0f || pixels == m_pulseLineWidth) return;
+    m_pulseLineWidth = pixels;
+    update();
+}
+
 void PRPSChart::setAdaptiveLayoutEnabled(bool enabled) {
     if (enabled == isAdaptiveLayoutEnabled()) return;
 
@@ -379,7 +391,8 @@ void PRPSChart::paintChartData(const ChartMatrices& matrices) {
             m_pulseRenderer->draw(matrices.projection, matrices.view, zPositions,
                                   m_lineGroups.front()->renderSlot, static_cast<int>(m_lineGroups.size()),
                                   PRPSConstants::GL_AXIS_LENGTH, range.first, range.second,
-                                  isAdaptiveLayoutEnabled(), backgroundColor(), height() * renderPixelRatio());
+                                  {m_pulseColorMode == PulseColorMode::Gradient, pulseLineWidth(),
+                                   backgroundColor(), QSizeF(size()) * renderPixelRatio()});
         }
     }
 
@@ -839,15 +852,16 @@ void PRPSChart::paintStaticEvents(const ChartMatrices& matrices) {
     glEnable(GL_BLEND);
     if (m_adaptiveLayout) glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glLineWidth(1.0f);
     if (!m_pulseRenderer->drawEvents(matrices.projection, matrices.view, PRPSConstants::GL_AXIS_LENGTH,
-                                      isAdaptiveLayoutEnabled(), backgroundColor(), height() * renderPixelRatio())) {
+                                     {m_pulseColorMode == PulseColorMode::Gradient, pulseLineWidth(),
+                                      backgroundColor(), QSizeF(size()) * renderPixelRatio()})) {
         m_staticEventsFailed = true;
         qWarning() << "静态 PRPS 绘制失败，CPU 快照仍完整保留";
         m_staticEmptyLabel->setText(QStringLiteral("事件绘制失败，完整数据仍已保留"));
         m_staticEmptyLabel->show();
         layoutStaticOverlay();
     }
+    glLineWidth(1.0f);
 }
 
 // 所有静态线段都在 [0,size]³ 内。仅当八个角点严格位于同一个容差平面外侧时排除。
@@ -995,7 +1009,8 @@ void PRPSChart::mouseReleaseEvent(QMouseEvent* event) {
     m_staticPickCandidate = false;
     if (canPick && m_dataMode == ChartDataMode::StaticSnapshot && event->button() == Qt::LeftButton &&
         (QPointF(event->pos()) - m_staticPressPosition).manhattanLength() < QApplication::startDragDistance()) {
-        const auto hit = pickStaticEvent(event->pos());
+        // 线宽按物理像素设置，鼠标坐标和拾取半径使用逻辑像素。
+        const auto hit = pickStaticEvent(event->pos(), std::max(6.0, pulseLineWidth() * 0.5 / devicePixelRatioF()));
         if (hit) emit staticEventSelected(static_cast<quint64>(hit->event.sourceEventId), static_cast<quint64>(hit->index));
     }
 }

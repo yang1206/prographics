@@ -1,4 +1,5 @@
 ﻿#include "phase_demo.h"
+#include "prps_style_controls.h"
 #include <QDialog>
 #include <QGroupBox>
 #include <QSignalBlocker>
@@ -83,6 +84,9 @@ void PhaseDemo::setupUI() {
     m_prpsAdaptiveLayoutCheck = new QCheckBox("PRPS 自适应布局");
     options->addWidget(m_prpsAdaptiveLayoutCheck);
     options->addWidget(m_prpdAdaptiveLayoutCheck);
+    auto* pulses = new ProGraphics::Demo::PulseControls(m_prpsChart);
+    options->addWidget(pulses);
+    connect(reset, &QPushButton::clicked, pulses, &ProGraphics::Demo::PulseControls::reset);
     auto* info    = new QLabel;
     m_statusLabel = info;
     info->setWordWrap(true);

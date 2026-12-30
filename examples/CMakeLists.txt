@@ -7,7 +7,7 @@ add_library(ProGraphicsExamplePages OBJECT
         line_chart_demo.cpp line_chart_demo.h
         line_link_demo.cpp line_axis_demo.cpp
         panel_page.cpp panel_data.h
-        phase_demo.cpp phase_demo.h
+        phase_demo.cpp phase_demo.h prps_style_controls.h
         offline_demo.cpp offline_demo.h
         stress_test_dialog.cpp stress_test_dialog.h
 )
@@ -34,7 +34,7 @@ qt_add_resources(ProGraphicsExamplePages gallery_sources
         PREFIX "/examples"
         FILES demo_page.cpp demo_page.h line_chart_demo.cpp line_chart_demo.h phase_demo.h
               panel_page.cpp panel_data.h line_link_demo.cpp line_axis_demo.cpp
-              offline_demo.cpp phase_demo.cpp stress_test_dialog.cpp)
+              offline_demo.cpp phase_demo.cpp prps_style_controls.h stress_test_dialog.cpp)
 
 if (PROGRAPHICS_BUILD_EXAMPLES)
     qt_add_executable(ProGraphicsExamples MANUAL_FINALIZATION main.cpp)

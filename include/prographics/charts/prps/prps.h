@@ -100,6 +100,11 @@ namespace ProGraphics {
       Adaptive ///< 自适应模式 - 在初始范围基础上智能调整
     };
 
+    enum class PulseColorMode : unsigned char {
+      Classic, ///< 按峰值着色，整根脉冲同色，低幅值半透明（默认）
+      Gradient ///< 从基线到峰值按高度渐变
+    };
+
     explicit PRPSChart(QWidget *parent = nullptr);
 
     ~PRPSChart() override;
@@ -112,6 +117,14 @@ namespace ProGraphics {
      */
     void setAdaptiveLayoutEnabled(bool enabled);
     bool isAdaptiveLayoutEnabled() const { return m_adaptiveLayout != nullptr; }
+
+    /// 脉冲样式独立于布局和主题，实时周期、静态快照及导出共用。
+    void setPulseColorMode(PulseColorMode mode);
+    PulseColorMode pulseColorMode() const { return m_pulseColorMode; }
+
+    /// 单位为物理像素。0 恢复原生线宽（实时最多 2，静态 1），忽略负值和非有限值。
+    void setPulseLineWidth(float pixels);
+    float pulseLineWidth() const { return m_pulseLineWidth; }
 
     // 快照可在工作线程 prepare；提交及图表查询在所属 GUI 线程调用。
     bool setStaticEvents(PRPSEventSnapshot::Ptr snapshot);
@@ -421,6 +434,8 @@ namespace ProGraphics {
     bool m_paused = false; ///< 是否暂停动画
     bool m_acceptData = true; ///< 是否接受新数据
     bool m_animationVisible = false; ///< 由显示事件维护，也覆盖最小化时的自发隐藏
+    PulseColorMode m_pulseColorMode = PulseColorMode::Classic;
+    float m_pulseLineWidth = 0.0f;
 
     // ==================== 私有方法 ====================
 

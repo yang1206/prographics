@@ -149,6 +149,8 @@ void DemoPage::initialize(const QString& name, const QString& file) {
         path->addItem("examples/panel_data.h");
     if (file == "phase_demo.cpp")
         path->addItem("examples/phase_demo.h");
+    if (file == "phase_demo.cpp" || file == "offline_demo.cpp")
+        path->addItem("examples/prps_style_controls.h");
     if (file == "line_chart_demo.cpp" || file == "panel_page.cpp")
         path->addItem("examples/line_chart_demo.h");
     path->addItem("examples/demo_page.cpp");

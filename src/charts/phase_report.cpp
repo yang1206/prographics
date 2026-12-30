@@ -189,6 +189,8 @@ void ReportRenderer::prps(const PRPSChart& source) {
     copy.m_phaseMax                 = source.m_phaseMax;
     copy.m_phasePoints              = source.m_phasePoints;
     copy.m_displayLineCount         = source.m_displayLineCount;
+    copy.m_pulseColorMode           = source.m_pulseColorMode;
+    copy.m_pulseLineWidth           = source.m_pulseLineWidth;
     copy.m_range                    = source.m_range;
     copy.m_dataMode                 = source.m_dataMode;
     copy.m_staticEvents             = source.m_staticEvents;

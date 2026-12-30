@@ -3,6 +3,7 @@
 #include "prographics/charts/prpd/prpd.h"
 #include "prographics/charts/prps/prps.h"
 #include "../examples/prps_cycle_data.h"
+#include "../src/core/renderer/line_width_p.h"
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -176,6 +177,9 @@ void capture(const QDir& dir) {
     require(snapshot.setStaticEvents(PRPSEventSnapshot::prepare(Demo::cycleExample())), "PRPS sequence");
     snapshot.open(747, 451);
     snapshot.save(dir, "sequence");
+    snapshot.setPulseColorMode(PRPSChart::PulseColorMode::Gradient);
+    snapshot.save(dir, "sequence-gradient");
+    snapshot.setPulseColorMode(PRPSChart::PulseColorMode::Classic);
     snapshot.resize(1200, 640);
     snapshot.save(dir, "large");
     auto options = snapshot.renderOptions();
@@ -208,6 +212,8 @@ void capture(const QDir& dir) {
     dense.save(dir, "overlap");
     dense.setAdaptiveLayoutEnabled(true);
     dense.save(dir, "overlap-adaptive");
+    dense.setPulseColorMode(PRPSChart::PulseColorMode::Gradient);
+    dense.save(dir, "overlap-gradient");
     Probe<LineChart> line;
     LineChart::Series series;
     series.id = "sine";
@@ -490,6 +496,37 @@ void separatedRows() {
     measure(chart, "PRPS.adaptiveStaticRedraw", 36000, 40, [&](int) { chart.frame(); });
 }
 
+// 固定数据和滚动位置，让不同版本每帧处理相同数量的脉冲。
+void pulseBench(PRPSChart::PulseColorMode mode, int width) {
+    constexpr int phases = 2048;
+    Probe<PRPSChart> chart;
+    chart.setAdaptiveLayoutEnabled(true);
+    chart.setPulseColorMode(mode);
+    if (width > 0) chart.setPulseLineWidth(float(width));
+    chart.setPhasePoint(phases);
+    chart.setFixedRange(-70, 0);
+    chart.setDisplayLineCount(0);
+    chart.pause(false);
+    chart.open(1280, 720);
+    const auto range = currentLineWidthRange();
+    std::fprintf(stderr, "GL line width %.1f to %.1f px\n", range[0], range[1]);
+    for (bool peaks : {false, true}) {
+        const auto bank = makeCycles(phases, peaks);
+        chart.resetData();
+        for (const auto& row : bank) chart.addCycleData(row);
+        measure(chart, peaks ? "PRPS.peaks" : "PRPS.dense", phases, 20, [&](int i) {
+            chart.addCycleData(bank[i % bank.size()]);
+            chart.frame();
+        });
+    }
+    for (bool peaks : {false, true}) {
+        require(chart.setStaticEvents(events(80, phases, peaks)), "PRPS dense snapshot");
+        measure(chart, peaks ? "PRPS.staticPeaks" : "PRPS.staticDense", 80 * phases, 10, [&](int) {
+            chart.frame();
+        });
+    }
+}
+
 void picking() {
     Probe<PRPSChart> chart;
     require(chart.setStaticEvents(events(1024, 512)), "snapshot");
@@ -514,6 +551,15 @@ int main(int argc, char** argv) {
     app.setQuitOnLastWindowClosed(false);
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--verify") {
         verify();
+        return 0;
+    }
+    if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == "--prps") {
+        const auto mode = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QStringLiteral("classic");
+        const int width = argc > 3 ? QString::fromLocal8Bit(argv[3]).toInt() : 0;
+        require(argc <= 4 && (mode == "classic" || mode == "gradient") && (argc <= 3 || width > 0),
+                "--prps [classic|gradient [pixels]]");
+        std::puts("workload,items,batch,median_us,min_us,max_us");
+        pulseBench(mode == "gradient" ? PRPSChart::PulseColorMode::Gradient : PRPSChart::PulseColorMode::Classic, width);
         return 0;
     }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == "--rolling") {

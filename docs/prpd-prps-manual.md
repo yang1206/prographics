@@ -135,10 +135,23 @@ PRPD 将当前幅值范围分为 100 个格子，按相位和幅值累计频次�
 
 实时数据、静态事件、参考线和鼠标拾取共用同一取景。刻度沿轴线排列，轴名按屏幕像素留出间距，空间不足时略去重叠标签。窗口与视角固定时复用取景矩阵，默认文字缓存会在视角、尺寸、刻度或样式变化后更新。切换布局保留数据、量程和播放状态。
 
+默认使用经典峰值配色。每根竖线按峰值在当前量程中的位置取色，从低到高依次为蓝、青、绿、黄、红，低于量程跨度 30% 的脉冲使用半透明颜色。自适应布局不再自动启用高度渐变。要保持之前自适应模式的渐变外观，可显式选择 `Gradient` 并设置 1 像素线宽。
+
+```cpp
+using Mode = ProGraphics::PRPSChart::PulseColorMode;
+prps->setAdaptiveLayoutEnabled(true);
+prps->setPulseColorMode(Mode::Classic);  // 或 Mode::Gradient
+prps->setPulseLineWidth(2.0f);           // 0 恢复原生线宽
+```
+
+配色和线宽可在暂停、实时滚动或查看快照时切换，已有数据直接重绘，导出沿用当前设置。线宽按输出图像的物理像素计算。显式指定的宽度超过驱动支持范围时，GPU 将线段展开为等宽四边形。密集数据下加粗线条会增加绘制开销。
+
 | API | 用法 |
 |---|---|
 | `setAdaptiveLayoutEnabled(bool enabled)` | 默认关闭。传入 `false` 恢复原相机和调用方的标签配置 |
 | `isAdaptiveLayoutEnabled() const` | 查询当前图表是否启用了自适应布局 |
+| `setPulseColorMode(mode)` / `pulseColorMode()` | `Classic` 按峰值整根着色，`Gradient` 沿线条高度渐变 |
+| `setPulseLineWidth(pixels)` / `pulseLineWidth()` | 0 为默认原生线宽，实时最多 2 像素，静态 1 像素。查询返回设置值，负值及非有限值会被忽略 |
 | `setUpdateInterval(int intervalMs)` | 设置动画更新间隔，默认 20ms，必须大于 0；改变间隔不改变滚动速度 |
 | `setPlaybackRate(double rate)` | 设置当前图表的滚动动画时间倍率，默认 1.0；接受正有限数，例如 0.1、0.2、0.5、1.0；非法值被拒绝并保留原倍率 |
 | `playbackRate() const` | 返回当前滚动动画时间倍率，类型为 double |
@@ -402,7 +415,7 @@ prpd->setTicksFormatter('y', [](float value) {
 
 ## 示例与压力测试
 
-启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPD 自适应布局** 和 **PRPS 自适应布局**，库本身仍默认关闭。离线示例只显示当前页对应的开关。
+启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPD 自适应布局** 和 **PRPS 自适应布局**，库本身仍默认关闭。在“参数设置”中切换“脉冲配色”和“脉冲线宽”可对比同一视角下的 PRPS 样式。离线示例只显示当前页对应的设置。
 
 - **实时 PRPD / PRPS** 默认连续生成双峰脉冲，可在“参数设置”中切换至正弦与噪声。拖动两张图之间的分隔条或调整窗口宽度，观察相位轴的变化。取消勾选可对比原布局，点击“重置参数”会重新勾选。
 - **离线快照** 打开后默认显示“50 周期示例”，每个周期 720 个采样点。切换参数设置中的“PRPS 自适应布局”可用同一批合成数据比较两种布局。选择“逐事件序列”后可填写事件数量并点击“生成数据”。切换到 PRPD 页签后，可选择“矩形选区”或“多边形圈选”，提交后查看选区的相位和幅值范围。
@@ -427,6 +440,8 @@ prpd->setTicksFormatter('y', [](float value) {
 .\ProGraphicsBenchmark.exe screenshots
 .\ProGraphicsBenchmark.exe > timings.csv
 .\ProGraphicsBenchmark.exe --rolling > rolling.csv
+.\ProGraphicsBenchmark.exe --prps classic 1
+.\ProGraphicsBenchmark.exe --prps gradient 1
 ```
 
 第一条命令检查真实帧缓冲中的分桶峰值、透明叠加、非有限值、环形覆盖、增量计数、重复重绘、参考线及模式切换。第二条保存截图。第三条按固定输入预热 2 批，取后续 9 批的每次操作平均耗时，再报告中位数、最小值和最大值，单位为微秒。绘制项在批次边界等待 GPU 完成，不含桌面合成和截图编码。
@@ -440,6 +455,7 @@ prpd->setTicksFormatter('y', [](float value) {
 | `ThreeCharts.submitFull`、`ThreeCharts.submitDefault` | 上述同一轮的 CPU 提交时间，截止到最后一张图提交完成，包含驱动可能产生的阻塞 |
 | `PRPS.spreadFull`、`PRPS.spreadDefault` | 暂停上述滚动画面，单独计时重绘位于不同深度的 PRPS 周期。实际保留周期数受调度和滚动速度影响 |
 | `PRPS.staticRedraw`、`PRPS.adaptiveStaticRedraw` | 分别用普通布局、自适应布局重绘 50 个不同深度的周期，每周期 720 点 |
+| `PRPS.dense`、`PRPS.peaks`、`PRPS.staticDense`、`PRPS.staticPeaks` | `--prps [classic\|gradient [像素数]]` 用固定种子在 1280 × 720 逻辑视口绘制 80 周期 × 2048 点。前两项每帧追加一个周期，固定滚动位置以测试同深度叠加。后两项分别重绘不同深度的均匀随机数据和双峰数据 |
 | `PRPS.pick` | 在 524288 条静态事件中按固定鼠标轨迹拾取，标准错误流打印命中 ID 校验值 |
 
 第三条命令中的实时 PRPS 单项和三图基准保留全部相位点，通过 `pause(false)` 固定滚动位置并继续送数，测量同一深度叠加的负载。实际窗口内连续滚动的帧率、界面延迟和进程 CPU 使用量请看示例压测。
