@@ -259,6 +259,23 @@ int main(int argc,char** argv) {
     const auto aligned=ProGraphics::TextRenderer::alignedScreenLabel("jfy",italic,Qt::black,{100,200},Qt::AlignRight|Qt::AlignTop,&chart);
     const auto ink=QRectF(aligned.bounds).translated(aligned.baseline);
     CHECK(std::abs(ink.right()-100)<0.01 && std::abs(ink.top()-200)<0.01);
+    LayoutProbe panels;
+    panels.resize(1200,600);
+    CHECK(panels.setPanelGrid(1,2));
+    const auto original=panels.labels();
+    const auto plot=panels.panelPlotRect(1);
+    CHECK(!original.empty() && plot.isValid());
+    for (bool visible:{false,true}) {
+        panels.setGridVisible(visible);
+        panels.setGridColors(visible?Qt::blue:Qt::red,Qt::green);
+        const auto labels=panels.labels();
+        CHECK(panels.panelPlotRect(1)==plot && labels.size()==original.size());
+        for (qsizetype i=0;i<labels.size();++i)
+            CHECK(labels[i].text==original[i].text && labels[i].baseline==original[i].baseline);
+    }
+    panels.setGridThickness(16);
+    panels.labels();
+    CHECK(panels.panelPlotRect(1)!=plot);
     LayoutProbe interaction; interaction.resize(1078,559);
     for(const auto modifiers:{Qt::ShiftModifier,Qt::ControlModifier,Qt::NoModifier}) {
         CHECK(interaction.setViewRange({0,20.47},{-1,20})); interaction.labels();
