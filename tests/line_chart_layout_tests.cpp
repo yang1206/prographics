@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 using Chart=ProGraphics::LineChart;
 #define CHECK(x) do { if(!(x)) { std::cerr<<__LINE__<<": "<<#x<<'\n'; std::exit(1); } } while(false)
@@ -107,6 +108,34 @@ template<class T> void legacyCapture(const QString& directory,const QString& nam
     options.cachedText=false; chart.setRenderOptions(options); settle();
     CHECK(chart.grabFramebuffer().save(directory+"/"+name+"-painter.png"));
 }
+void checkPrpdReset(const QString& directory) {
+    ProGraphics::PRPDChart chart;
+    chart.resize(800,450);
+    chart.show(); settle(); CHECK(chart.isValid());
+    const auto empty=chart.grabFramebuffer();
+    CHECK(!empty.isNull());
+    for(int n:{1024,7,257}) {
+        chart.setPhasePoint(n);
+        CHECK(chart.grabFramebuffer()==empty);
+        const std::vector<float> first(n,-65),second(n,-40);
+        chart.addCycleData(first);
+        const auto sparse=chart.grabFramebuffer();
+        CHECK(sparse!=empty);
+        chart.resetData();
+        chart.resetData();
+        CHECK(chart.grabFramebuffer()==empty);
+        for(int i=0;i<100;++i) chart.addCycleData(std::vector<float>(n,-74.95f+0.45f*i));
+        CHECK(chart.grabFramebuffer().save(directory+QString("/prpd-dense-%1.png").arg(n)));
+        chart.resetData();
+        chart.addCycleData(second);
+        for(int i=0;i<ProGraphics::PRPDConstants::MAX_CYCLES;++i) chart.addCycleData(first);
+        CHECK(chart.grabFramebuffer()==sparse); // The first bin has been evicted.
+        chart.resetData();
+        std::vector<float> tail(n,std::numeric_limits<float>::quiet_NaN());
+        tail.back()=-35;
+        chart.addCycleData(tail); // One active cell beyond the next, smaller table.
+    }
+}
 int main(int argc,char** argv) {
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QSurfaceFormat::setDefaultFormat(ProGraphics::chartSurfaceFormat());
@@ -114,6 +143,7 @@ int main(int argc,char** argv) {
     checkLinkedPanelLabels();
     if(argc>1) {
         const QString directory=QString::fromLocal8Bit(argv[1]); CHECK(QDir().mkpath(directory)); QJsonArray observations;
+        checkPrpdReset(directory);
         struct Case { const char* name; QSize size; int font; Chart::Range x,y; };
         const Case cases[]={{"normal",{800,500},12,{0,400},{-0.4,1.2}},
             {"wide",{1200,240},12,{0,400},{-0.4,1.2}},
