@@ -1,5 +1,6 @@
 ﻿#include "prographics/charts/coordinate/coordinate3d.h"
 #include "prographics/charts/coordinate/axis.h"
+#include "axis_name_reuse_p.h"
 #include "prographics/charts/coordinate/grid.h"
 #include "prographics/charts/base/gl_widget.h"
 #include <QMouseEvent>
@@ -698,7 +699,6 @@ void main() {
   void Coordinate3D::updateNameSystem() {
     if (!m_nameSystem)
       return;
-    if (m_textLayer) m_textLayer->invalidate();
 
     AxisName::Config nameConfig;
     nameConfig.size = m_config.size;
@@ -719,6 +719,7 @@ void main() {
     nameConfig.z.style = m_config.names.z.style;
 
     layoutAxisNames(nameConfig);
+    if (m_textLayer && !sameAxisNameLayout(m_nameSystem->config(), nameConfig)) m_textLayer->invalidate();
     m_nameSystem->setConfig(nameConfig);
   }
 
