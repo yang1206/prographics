@@ -11,6 +11,9 @@ struct LineChart::Interaction {
         int              panel;
         Qt::Orientations axes;
     };
+    QVector<Annotation>      annotations;
+    int                      activeAnnotation = -1;
+    std::optional<double>    dragValue;
     QVector<Step>            steps;
     QVector<View>            before;
     int                      index            = 0;

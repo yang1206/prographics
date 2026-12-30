@@ -499,7 +499,46 @@ private:
                   "zooming into the dense demo restores full detail");
         }
         linkChecks();
+        axisChecks();
         finish();
+    }
+    void axisChecks() {
+        auto* open = window->findChild<QPushButton*>("lineAxisDemo");
+        if (open)
+            open->click();
+        QApplication::processEvents();
+        auto* demo = window->findChild<QWidget*>("lineAxisWindow");
+        auto* c    = demo ? demo->findChild<Chart*>("axisChart") : nullptr;
+        check(c && c->isValid() && !c->accessibleName().isEmpty(),
+              "axis and annotation demo opens a native chart with accessible name");
+        if (!c)
+            return;
+        demo->grab().save(reportPath + ".axes.png");
+        check(c->formatAxisValue(Qt::Horizontal, 7000) == "00:00:07.00" &&
+                  c->formatAxisValue(Qt::Vertical, .05) == "50 mV",
+              "elapsed time and millivolts use raw data coordinates");
+        const auto uploads = c->dataUploadCount();
+        const auto p = c->mapFromChart({5000, .05}).value(), q = c->mapFromChart({5000, .2}).value();
+        mouse(c, QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        mouse(c, QEvent::MouseMove, q, Qt::NoButton, Qt::LeftButton);
+        mouse(c, QEvent::MouseButtonRelease, q, Qt::LeftButton, {});
+        check(c->annotations().size() == 2 && near(c->annotations().first().value, .2) && !c->canUndoView() &&
+                  c->dataUploadCount() == uploads,
+              "threshold drag follows logarithmic scale without panning or uploading data");
+        auto* save    = demo->findChild<QPushButton*>("saveView");
+        auto* restore = demo->findChild<QPushButton*>("restoreView");
+        auto* toggle  = demo->findChild<QCheckBox*>("axisLog");
+        if (save)
+            save->click();
+        const auto snapshot = c->saveViewState();
+        if (toggle)
+            toggle->click();
+        c->setAnnotations({});
+        if (restore)
+            restore->click();
+        check(toggle && toggle->isChecked() && c->saveViewState() == snapshot,
+              "view buttons restore scale, ranges, units and edited annotations");
+        demo->close();
     }
     void linkChecks() {
         auto* open = window->findChild<QPushButton*>("lineLinkDemo");

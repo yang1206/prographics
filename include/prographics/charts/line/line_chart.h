@@ -1,6 +1,7 @@
 #pragma once
 #include "prographics/charts/coordinate/coordinate2d.h"
 #include <QColor>
+#include <QJsonObject>
 #include <QVector>
 #include <memory>
 
@@ -27,6 +28,17 @@ public:
         QString suffix;
         TimeUnit timeUnit = TimeUnit::Unspecified;
         bool operator==(const AxisOptions&) const = default;
+    };
+    /// axis 为定位轴。Horizontal 对应 X 值的竖线，Vertical 对应 Y 值的横线。
+    struct Annotation {
+        QString id;
+        Qt::Orientation axis = Qt::Vertical;
+        double value = 0;
+        QString text;
+        QColor color{255, 177, 64};
+        int panel = -1;
+        bool editable = true;
+        bool operator==(const Annotation&) const = default;
     };
     struct Series {
         QString id;                         ///< 非空且在批次内唯一；用于颜色、可见性和游标。
@@ -81,6 +93,11 @@ public:
     bool setAxisOptions(Qt::Orientation axis, const AxisOptions& options);
     AxisOptions axisOptions(Qt::Orientation axis) const;
     QString formatAxisValue(Qt::Orientation axis, double value) const;
+    bool setAnnotations(QVector<Annotation> annotations);
+    const QVector<Annotation>& annotations() const;
+    /// 保存轴配置、范围、子图布局和标注。恢复时要求网格结构相同，不替换波形。
+    QJsonObject saveViewState() const;
+    bool restoreViewState(const QJsonObject& state);
 
     Range xRange() const { return m_x; }
     Range yRange() const { return m_y; }
@@ -162,6 +179,7 @@ signals:
     void viewHistoryChanged();
     void crosshairChanged();
     void axisOptionsChanged();
+    void annotationsChanged();
 
 protected:
     bool event(QEvent* event) override;
@@ -194,11 +212,25 @@ private:
         Qt::Orientations initialized;
         bool operator==(const View&) const = default;
     };
+    struct GridState {
+        QVector<double> rows, columns;
+        Qt::Orientations linked;
+        int maximized = -1;
+    };
+    GridState gridState() const;
+    void applyViewState(GridState grid, const QVector<View>& views);
     AxisOptions m_xAxis, m_yAxis;
     bool acceptsScales(const AxisOptions& x, const AxisOptions& y) const;
     void applyAxes(const AxisOptions& x, const AxisOptions& y);
     void updateAxesLayout();
     bool validView(Range x, Range y) const;
+    bool validAnnotations(const QVector<Annotation>& items, const AxisOptions& x, const AxisOptions& y) const;
+    void paintAnnotations(QPainter& painter) const;
+    int annotationAt(QPointF pos) const;
+    bool beginAnnotation(QMouseEvent* event);
+    void dragAnnotation(QPointF pos);
+    void endAnnotation(bool commit);
+    bool annotationKey(QKeyEvent* event);
     QVector<View> captureView() const;
     void restoreView(const QVector<View>& snapshot,const QVector<View>& other);
     void beginViewGesture();

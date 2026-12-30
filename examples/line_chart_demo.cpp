@@ -222,6 +222,16 @@ QWidget* createLineChartDemo(quint32 randomSeed) {
         demo->activateWindow();
     });
     toolbar->addWidget(linked);
+    auto* axisDemo = new QPushButton(QStringLiteral("坐标与标注"));
+    axisDemo->setObjectName("lineAxisDemo");
+    QObject::connect(axisDemo, &QPushButton::clicked, window, [window] {
+        auto* demo = window->findChild<QWidget*>("lineAxisWindow");
+        if (!demo) demo = createLineAxisDemo(window);
+        demo->showNormal();
+        demo->raise();
+        demo->activateWindow();
+    });
+    toolbar->addWidget(axisDemo);
     toolbar->addWidget(fit); toolbar->addWidget(reload); toolbar->addWidget(clear); layout->addLayout(toolbar);
     auto* feedToolbar=new QHBoxLayout;
     feedToolbar->addWidget(running); feedToolbar->addWidget(new QLabel(QStringLiteral("生成速度上限:")));

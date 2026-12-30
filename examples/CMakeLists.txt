@@ -29,6 +29,7 @@ list(APPEND EXAMPLE_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/line_chart_demo.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/line_chart_demo.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/line_link_demo.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/line_axis_demo.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/line_chart_acceptance.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/stress_test_dialog.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/stress_test_dialog.cpp"

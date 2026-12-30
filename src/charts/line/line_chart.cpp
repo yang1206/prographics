@@ -86,6 +86,7 @@ class LineChartOverlay final : public QWidget {
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        m_chart.paintAnnotations(p);
         m_paintedInteraction = m_chart.interactionRegion(&p);
         if (m_chart.m_panels) {
             m_chart.paintTimeCursor(p);
@@ -410,10 +411,11 @@ bool LineChart::setAxisOptions(Qt::Orientation axis, const AxisOptions& options)
         return true;
     const auto x = axis == Qt::Horizontal ? options : m_xAxis;
     const auto y = axis == Qt::Vertical ? options : m_yAxis;
-    if (!acceptsScales(x, y))
+    if (!acceptsScales(x, y) || !validAnnotations(annotations(), x, y))
         return false;
     const bool rescale = x.scale != m_xAxis.scale || y.scale != m_yAxis.scale;
     const auto before  = captureView();
+    endAnnotation(false);
     cancelBoxZoom();
     cancelSelection();
     applyAxes(x, y);
@@ -1144,6 +1146,34 @@ QStringList LineChart::measurementRows() const {
 
 int LineChart::panelCount() const { return m_panels ? int(m_panels->items.size()) : 0; }
 
+LineChart::GridState LineChart::gridState() const {
+    if (!m_panels)
+        return {};
+    return {m_panels->rows, m_panels->columns, m_panels->linked, m_panels->maximized};
+}
+void LineChart::applyViewState(GridState grid, const QVector<View>& views) {
+    m_initialFitAxes = {};
+    m_panning        = false;
+    m_dragCursor     = -1;
+    unsetCursor();
+    if (!m_panels) {
+        m_x = views.first().x;
+        m_y = views.first().y;
+        return;
+    }
+    m_panels->rows      = std::move(grid.rows);
+    m_panels->columns   = std::move(grid.columns);
+    m_panels->linked    = grid.linked;
+    m_panels->maximized = grid.maximized;
+    m_panels->drag      = -1;
+    m_panels->divider   = 0;
+    for (int i = 0; i < views.size(); ++i) {
+        auto& item       = m_panels->items[i];
+        item.viewX       = views.at(i).x;
+        item.viewY       = views.at(i).y;
+        item.initialized = Qt::Horizontal | Qt::Vertical;
+    }
+}
 QVector<LineChart::View> LineChart::captureView() const {
     if (!m_panels)
         return {{m_x, m_y, {}}};
@@ -1185,6 +1215,7 @@ bool LineChart::setPanelGrid(int rows, int columns) {
         return false;
     if (m_legend)
         setLegendEnabled(false);
+    setAnnotations({});
     m_panels.reset();
     if (rows) {
         m_panels = std::make_unique<Panels>();
@@ -1475,6 +1506,11 @@ bool LineChart::event(QEvent* e) {
             case QEvent::WindowDeactivate:
             case QEvent::FocusOut:
             case QEvent::UngrabMouse:
+                endAnnotation(false);
+                if (m_interaction->activeAnnotation >= 0) {
+                    m_interaction->activeAnnotation = -1;
+                    updateOverlay();
+                }
                 cancelBoxZoom();
                 if (m_panning || m_dragCursor >= 0 || (m_panels && (m_panels->drag >= 0 || m_panels->divider)))
                     unsetCursor();
@@ -1489,7 +1525,7 @@ bool LineChart::event(QEvent* e) {
                 setCrosshair({});
                 break;
             case QEvent::ShortcutOverride:
-                if ((m_interaction->box) &&
+                if ((m_interaction->box || m_interaction->dragValue) &&
                     static_cast<QKeyEvent*>(e)->key() == Qt::Key_Escape) {
                     e->accept();
                     return true;
@@ -1503,12 +1539,16 @@ bool LineChart::event(QEvent* e) {
 }
 
 void LineChart::mousePressEvent(QMouseEvent* e) {
-    if (m_interaction->box) {
+    if (m_interaction->box || m_interaction->dragValue) {
         e->accept();
         return;
     }
     if (isCrosshairEnabled())
         setCrosshair({});
+    if (beginAnnotation(e)) {
+        e->accept();
+        return;
+    }
     if (m_panels) {
         int i;
         if (e->button() == Qt::LeftButton) {
@@ -1571,6 +1611,14 @@ void LineChart::mousePressEvent(QMouseEvent* e) {
     Coordinate2D::mousePressEvent(e);
 }
 void LineChart::mouseMoveEvent(QMouseEvent* e) {
+    if (m_interaction->dragValue) {
+        if (e->buttons().testFlag(Qt::LeftButton))
+            dragAnnotation(e->position());
+        else
+            endAnnotation(false);
+        e->accept();
+        return;
+    }
     if (m_interaction->box) {
         if (!e->buttons().testFlag(Qt::LeftButton))
             cancelBoxZoom();
@@ -1630,6 +1678,12 @@ void LineChart::mouseMoveEvent(QMouseEvent* e) {
     Coordinate2D::mouseMoveEvent(e);
 }
 void LineChart::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_interaction->dragValue) {
+        if (e->button() == Qt::LeftButton)
+            endAnnotation(true);
+        e->accept();
+        return;
+    }
     if (m_interaction->box) {
         if (e->button() == Qt::LeftButton)
             finishBoxZoom(e->position());
@@ -1655,6 +1709,10 @@ void LineChart::mouseReleaseEvent(QMouseEvent* e) {
     Coordinate2D::mouseReleaseEvent(e);
 }
 void LineChart::mouseDoubleClickEvent(QMouseEvent* e) {
+    if (annotationAt(e->position()) >= 0) {
+        e->accept();
+        return;
+    }
     if (m_panels) {
         int i = panelAt(e->position());
         if (i >= 0 && e->button() == Qt::LeftButton)
@@ -1670,7 +1728,7 @@ void LineChart::mouseDoubleClickEvent(QMouseEvent* e) {
     Coordinate2D::mouseDoubleClickEvent(e);
 }
 void LineChart::wheelEvent(QWheelEvent* e) {
-    if (m_interaction->box || m_panning || (m_panels && m_panels->drag >= 0)) {
+    if (m_interaction->box || m_interaction->dragValue || m_panning || (m_panels && m_panels->drag >= 0)) {
         e->accept();
         return;
     }
@@ -1717,6 +1775,10 @@ void LineChart::leaveEvent(QEvent* e) {
     Coordinate2D::leaveEvent(e);
 }
 void LineChart::keyPressEvent(QKeyEvent* e) {
+    if (annotationKey(e)) {
+        e->accept();
+        return;
+    }
     if (e->matches(QKeySequence::Undo) && undoView()) {
         e->accept();
         return;
@@ -1751,6 +1813,7 @@ void LineChart::keyPressEvent(QKeyEvent* e) {
     Coordinate2D::keyPressEvent(e);
 }
 void LineChart::resizeEvent(QResizeEvent* e) {
+    endAnnotation(false);
     cancelBoxZoom();
     Coordinate2D::resizeEvent(e);
     updateTicks();
