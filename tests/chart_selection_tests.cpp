@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
+#include <QToolTip>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -65,6 +66,40 @@ void move(Coordinate2D& chart, const QPointF& at) {
 
 void release(Coordinate2D& chart, const QPointF& at) {
     mouse(chart, QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+}
+
+// Adjacent double boundaries can project to the very same float point. Later visible
+// bins win ties in draw order, even when the last bins are transparent or empty.
+void checkHistogramPicking() {
+    PRPDChart chart;
+    chart.setFormat(ProGraphics::chartSurfaceFormat());
+    chart.setAttribute(Qt::WA_DontShowOnScreen);
+    chart.resize(640, 480);
+    chart.setStaticTooltipEnabled(true);
+    chart.show();
+    QApplication::processEvents();
+    CHECK(chart.isValid());
+    ProGraphics::CountColorOptions colors;
+    colors.maximum = 3;
+    colors.colorTable = {Qt::blue, Qt::blue, Qt::red, Qt::transparent};
+    for (int n : {5, 17}) {
+        colors.label = QString("grid%1").arg(n);
+        ProGraphics::PRPDHistogramData data;
+        data.phaseBins = data.amplitudeBins = n;
+        data.phaseEdges = {0.0};
+        for (int i = 1; i < n; ++i) data.phaseEdges.push_back(0.5 + i * 1e-10);
+        data.phaseEdges.push_back(1.0);
+        data.amplitudeEdges = data.phaseEdges;
+        data.counts.assign(n * n, 1);
+        data.counts[(n - 2) * n + n - 2] = 3;
+        data.counts[(n - 2) * n + n - 3] = 0;
+        data.counts[(n - 2) * n + n - 4] = 2;
+        CHECK(chart.setStaticHistogram(ProGraphics::PRPDHistogramSnapshot::prepare(data, colors)));
+        CHECK(!chart.grabFramebuffer().isNull());
+        mouse(chart, QEvent::MouseMove, chart.plotRect().center(), Qt::NoButton, Qt::NoButton);
+        CHECK(QToolTip::text().endsWith(colors.label + " 2"));
+    }
+    QToolTip::hideText();
 }
 
 void checkRectangle(const Coordinate2D& chart, double x1, double y1, double x2, double y2) {
@@ -420,6 +455,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     if (app.arguments().contains("--gl")) staticPrpdReusesUploadedInstances();
     rectangleSelectionAndEvents();
+    if (app.arguments().contains("--gl")) checkHistogramPicking();
     polygonSelectionAndDegeneracy();
     checkHistogramPreparation(app.arguments().contains("--gl"));
     staticPrpdUsesSnapshotDataCoordinates();
