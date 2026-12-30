@@ -3,7 +3,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+#include <emmintrin.h>
+#endif
 
 namespace ProGraphics::CyclePhase {
 
@@ -32,6 +36,43 @@ inline float tickStep(float min, float max) {
     return step > 0.0f ? step : max - min;
 }
 
+inline std::size_t peakInBucket(const float* samples, std::size_t begin, std::size_t end) {
+    std::size_t peak = end;
+    std::size_t i = begin;
+#if (defined(_M_X64) && !defined(_M_ARM64EC)) || (defined(__x86_64__) && defined(__SSE2__))
+    if (end - begin >= 16) {
+        const auto negative = _mm_set1_ps(-std::numeric_limits<float>::infinity());
+        const auto exponent = _mm_set1_epi32(0x7f800000);
+        // 两遍都先按位排除 NaN 和无穷，避免直接比较信号 NaN。
+        const auto load = [&](std::size_t index) {
+            const auto values = _mm_loadu_ps(samples + index);
+            const auto bits = _mm_and_si128(_mm_castps_si128(values), exponent);
+            const auto invalid = _mm_castsi128_ps(_mm_cmpeq_epi32(bits, exponent));
+            return _mm_or_ps(_mm_andnot_ps(invalid, values), _mm_and_ps(invalid, negative));
+        };
+        auto high = negative;
+        for (; i + 4 <= end; i += 4) high = _mm_max_ps(high, load(i));
+        high = _mm_max_ps(high, _mm_movehl_ps(high, high));
+        high = _mm_max_ss(high, _mm_shuffle_ps(high, high, _MM_SHUFFLE(1, 1, 1, 1)));
+        // 按原顺序定位首个峰值，等值时保留下标和原始零的符号。
+        if (std::isfinite(_mm_cvtss_f32(high))) {
+            const auto target = _mm_shuffle_ps(high, high, 0);
+            for (auto j = begin; j < i; j += 4) {
+                const int mask = _mm_movemask_ps(_mm_cmpeq_ps(load(j), target));
+                if (mask) {
+                    peak = j + ((mask & 1) ? 0 : (mask & 2) ? 1 : (mask & 4) ? 2 : 3);
+                    break;
+                }
+            }
+        }
+    }
+#endif
+    for (; i < end; ++i) {
+        if (std::isfinite(samples[i]) && (peak == end || samples[i] > samples[peak])) peak = i;
+    }
+    return peak;
+}
+
 // 分桶只选择峰值，不改变峰值采样点的相位；同幅值时保留最早的有效点。
 // visitor 接收原始采样下标及幅值，无效值不输出。
 template<class Emit>
@@ -50,12 +91,7 @@ void forEachPeak(const std::vector<float>& samples, int requestedCount, Emit&& v
         // 每周期点数由图表的 int 配置给定，64 位乘法避免分桶边界计算溢出。
         const std::size_t begin = static_cast<std::uint64_t>(b) * count / buckets;
         const std::size_t end = static_cast<std::uint64_t>(b + 1) * count / buckets;
-        std::size_t peakIndex = end;
-        for (std::size_t i = begin; i < end; ++i) {
-            if (std::isfinite(samples[i]) && (peakIndex == end || samples[i] > samples[peakIndex])) {
-                peakIndex = i;
-            }
-        }
+        const auto peakIndex = peakInBucket(samples.data(), begin, end);
         if (peakIndex != end) visitor(peakIndex, samples[peakIndex]);
     }
 }
