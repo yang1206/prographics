@@ -1,50 +1,58 @@
-#include "line_chart_demo.h"
-#include "theme_selector.h"
-#include "chart_export_dialog.h"
+﻿#include "line_chart_demo.h"
 #include <QCheckBox>
 #include <QComboBox>
-#include <QHBoxLayout>
+#include <QGridLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QResizeEvent>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
+#include "demo_page.h"
 
-namespace {
-QVector<ProGraphics::LineChart::Series> seriesLayout(bool irregular) {
-    const QColor colors[]={QColor("#59d8ff"),QColor("#f4c95d"),QColor("#a6e39d"),QColor("#f69dbb"),
-                           QColor("#acb6ff"),QColor("#ffac75"),QColor("#62dfbf"),QColor("#e2b5f4")};
+QVector<ProGraphics::LineChart::Series> makeLineSeriesLayout(bool irregular) {
     QVector<ProGraphics::LineChart::Series> series;
     series.reserve(8);
-    for(int c=0;c<8;++c) {
+    for (int c = 0; c < 8; ++c) {
         ProGraphics::LineChart::Series s;
-        s.id=QStringLiteral("CH%1").arg(c+1); s.name=s.id; s.color=colors[c]; s.xStep=0.01;
-        s.xTimeUnit=ProGraphics::LineChart::TimeUnit::Microseconds;
-        s.y.resize(2048); if(irregular) s.x.resize(2048);
+        s.id        = QStringLiteral("CH%1").arg(c + 1);
+        s.name      = s.id;
+        s.color     = demoChannelColors[c];
+        s.xStep     = 0.01;
+        s.xTimeUnit = ProGraphics::LineChart::TimeUnit::Microseconds;
+        s.y.resize(2048);
+        if (irregular)
+            s.x.resize(2048);
         series.append(std::move(s));
     }
     return series;
 }
 
-QVector<ProGraphics::LineChart::Series> randomSeries(bool irregular,QRandomGenerator& generator) {
-    auto series=seriesLayout(irregular);
-    auto* random=&generator;
-    for(qsizetype c=0;c<series.size();++c) {
-        auto& s=series[c];
-        const double amplitude=0.15+0.45*random->generateDouble();
-        const double offset=c*2.5+(random->generateDouble()-0.5)*0.3;
-        double x=0;
-        for(qsizetype i=0;i<s.y.size();++i) {
-            if(irregular) {
-                if(i) x+=0.005+0.01*random->generateDouble();
-                s.x[i]=x;
+namespace {
+QVector<ProGraphics::LineChart::Series> randomSeries(bool irregular, QRandomGenerator& generator) {
+    auto  series = makeLineSeriesLayout(irregular);
+    auto* random = &generator;
+    for (qsizetype c = 0; c < series.size(); ++c) {
+        auto&        s         = series[c];
+        const double amplitude = 0.15 + 0.45 * random->generateDouble();
+        const double offset    = c * 2.5 + (random->generateDouble() - 0.5) * 0.3;
+        double       x         = 0;
+        for (qsizetype i = 0; i < s.y.size(); ++i) {
+            if (irregular) {
+                if (i)
+                    x += 0.005 + 0.01 * random->generateDouble();
+                s.x[i] = x;
             }
-            double y=offset+(random->generateDouble()*2-1)*amplitude;
-            if(random->bounded(180u)==0)
-                y+=(random->bounded(2u)?1:-1)*(0.8+random->generateDouble());
-            s.y[i]=y;
+            double y = offset + (random->generateDouble() * 2 - 1) * amplitude;
+            if (random->bounded(180u) == 0)
+                y += (random->bounded(2u) ? 1 : -1) * (0.8 + random->generateDouble());
+            s.y[i] = y;
         }
     }
     return series;
@@ -56,7 +64,7 @@ class RollingFeed {
     bool reset(ProGraphics::LineChart& chart, int samples) {
         length    = samples;
         next      = length;
-        auto data = seriesLayout(false);
+        auto data = makeLineSeriesLayout(false);
         for (int i = 0; i < data.size(); ++i) {
             auto& y = data[i].y;
             y.resize(length);
@@ -111,184 +119,314 @@ class RollingFeed {
 // Submit once, then wait for a swap before generating the next batch.
 // Qt frameSwapped supplies backpressure. The optional example-side rate cap does not replace pending frames.
 class LineDemoFeed final : public QObject {
-public:
-    LineDemoFeed(ProGraphics::LineChart* target,std::function<bool()> load,QObject* parent)
-        : QObject(parent),chart(target),submit(std::move(load)) {
-        setObjectName("lineFeed"); next.setSingleShot(true); next.setTimerType(Qt::PreciseTimer);
+  public:
+    LineDemoFeed(ProGraphics::LineChart* target, std::function<bool()> load, QObject* parent)
+        : QObject(parent), chart(target), submit(std::move(load)) {
+        setObjectName("lineFeed");
+        next.setSingleShot(true);
+        next.setTimerType(Qt::PreciseTimer);
         sourceClock.start();
-        connect(&next,&QTimer::timeout,this,[this] {
-            if (!active || stats.pending) return;
-            beforeUpload=chart->dataUploadCount();
-            lastSubmissionNs=sourceClock.nsecsElapsed();
-            if(submit()) { stats.pending=true; ++stats.submitted; }
-            else { ++stats.rejected; active=false; }
+        connect(&next, &QTimer::timeout, this, [this] {
+            if (!active || stats.pending)
+                return;
+            beforeUpload     = chart->dataUploadCount();
+            lastSubmissionNs = sourceClock.nsecsElapsed();
+            if (submit()) {
+                stats.pending = true;
+                ++stats.submitted;
+            } else {
+                ++stats.rejected;
+                active = false;
+            }
         });
-        connect(chart,&QOpenGLWidget::frameSwapped,this,[this] {
-            if (stats.pending && chart->dataUploadCount()>beforeUpload) {
-                stats.pending=false; ++stats.displayed;
+        connect(chart, &QOpenGLWidget::frameSwapped, this, [this] {
+            if (stats.pending && chart->dataUploadCount() > beforeUpload) {
+                stats.pending = false;
+                ++stats.displayed;
             }
             schedule();
         });
     }
     void setRunning(bool on) {
-        active=on;
-        if(!on) next.stop();
-        else schedule();
+        active = on;
+        if (!on)
+            next.stop();
+        else
+            schedule();
     }
     void setRateHz(int hz) {
-        rateHz=std::clamp(hz,0,1000);
-        next.stop(); schedule();
+        rateHz = std::clamp(hz, 0, 1000);
+        next.stop();
+        schedule();
     }
     LineDemoFeedStats stats;
-private:
+
+  private:
     void schedule() {
-        if(!active || stats.pending || next.isActive()) return;
-        qint64 remaining=0;
-        if(rateHz>0 && lastSubmissionNs>=0)
-            remaining=std::max(qint64(0),1000000000LL/rateHz-(sourceClock.nsecsElapsed()-lastSubmissionNs));
-        next.start(int((remaining+999999)/1000000));
+        if (!active || stats.pending || next.isActive())
+            return;
+        qint64 remaining = 0;
+        if (rateHz > 0 && lastSubmissionNs >= 0)
+            remaining = std::max(qint64(0), 1000000000LL / rateHz - (sourceClock.nsecsElapsed() - lastSubmissionNs));
+        next.start(int((remaining + 999999) / 1000000));
     }
     ProGraphics::LineChart* chart;
-    std::function<bool()> submit;
-    QTimer next;
-    QElapsedTimer sourceClock;
-    qint64 lastSubmissionNs=-1;
-    int rateHz=0;
-    bool active=false;
-    quint64 beforeUpload=0;
+    std::function<bool()>   submit;
+    QTimer                  next;
+    QElapsedTimer           sourceClock;
+    qint64                  lastSubmissionNs = -1;
+    int                     rateHz           = 0;
+    bool                    active           = false;
+    quint64                 beforeUpload     = 0;
 };
-}
+} // namespace
 LineDemoFeedStats lineDemoFeedStats(QWidget* demo) {
-    auto* feed=dynamic_cast<LineDemoFeed*>(demo->findChild<QObject*>("lineFeed"));
-    return feed?feed->stats:LineDemoFeedStats{};
+    auto* feed = dynamic_cast<LineDemoFeed*>(demo->findChild<QObject*>("lineFeed"));
+    return feed ? feed->stats : LineDemoFeedStats{};
 }
 
-QVector<ProGraphics::LineChart::Series> makeLineDemoSeries(bool irregular,double phase) {
-    auto series=seriesLayout(irregular);
-    for (int c=0;c<8;++c) {
-        auto& s=series[c];
-        for (int i=0;i<2048;++i) {
-            const double x=i*0.01+(irregular?0.002*std::sin(i*0.17):0);
-            if (irregular) s.x[i]=x;
-            s.y[i]=c*2.5+0.45*std::sin(x*(2+c*0.13)+phase)+0.12*std::cos(x*13+phase*0.7);
+namespace {
+// 只统计实际 paintGL 调用。在没有新帧时停止刷新读数，不对 GPU 发同步读回。
+class LineMetrics final : public QFrame {
+  public:
+    LineMetrics(DemoLineChart* chart, DemoPage* page) : QFrame(page) {
+        setObjectName("metrics");
+        grid = new QGridLayout(this);
+        grid->setContentsMargins(0, 9, 0, 9);
+        grid->setSpacing(5);
+        const QStringList names = {"可见点数", "绘制点数", "减少比例", "绘制 FPS", "CPU P95", "波形上传"};
+        for (int i = 0; i < names.size(); ++i) {
+            columns[i]   = new QWidget;
+            auto* column = new QVBoxLayout(columns[i]);
+            column->setContentsMargins(0, 0, 0, 0);
+            column->setSpacing(2);
+            auto* label = new QLabel(names[i]);
+            label->setObjectName("metricName");
+            label->setAlignment(Qt::AlignCenter);
+            values[i] = new QLabel("—");
+            values[i]->setObjectName("metricValue");
+            values[i]->setAlignment(Qt::AlignCenter);
+            values[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            column->addWidget(label);
+            column->addWidget(values[i]);
+            grid->addWidget(columns[i], 0, i);
         }
-        // 单个采样点的窄尖峰，位置固定，换帧时仍可逐点读数。
-        s.y[256+c*173]=c*2.5+1.8;
+        setToolTip("统计最近一秒 paintGL 调用率和 CPU 绘制耗时，波形上传为该时段新增顶点字节，不含索引。");
+        connect(page, &DemoPage::activeChanged, this, [this, chart](bool active) {
+            if (!active) {
+                refresh.stop();
+                for (int i = 3; i < 6; ++i)
+                    values[i]->setText("—");
+            } else {
+                lastBytes = chart->dataUploadBytes();
+                times.clear();
+                interval.start();
+            }
+        });
+        connect(chart, &DemoLineChart::paintMeasured, this, [this](double ms) {
+            if (!isVisible())
+                return;
+            times.append(ms);
+            if (!refresh.isActive()) {
+                if (!interval.isValid() || interval.elapsed() > 1100)
+                    interval.restart();
+                refresh.start(1000);
+                QTimer::singleShot(0, this, [this] { updateCounts(); });
+            }
+        });
+        target = chart;
+        refresh.setSingleShot(true);
+        connect(&refresh, &QTimer::timeout, this, [this] {
+            updateCounts();
+            const auto elapsed  = std::max<qint64>(1, interval.restart());
+            const auto uploaded = target->dataUploadBytes();
+            const auto bytes    = uploaded - lastBytes;
+            lastBytes           = uploaded;
+            const auto count    = times.size();
+            if (count) {
+                const auto pos = (count * 95 - 1) / 100;
+                std::nth_element(times.begin(), times.begin() + pos, times.end());
+                values[4]->setText(QString::number(times[pos], 'f', 2) + " ms");
+            }
+            values[3]->setText(QString::number(count * 1000. / elapsed, 'f', 1));
+            values[5]->setText(QLocale().formattedDataSize(qint64(bytes), 1));
+            times.clear();
+            if (count)
+                refresh.start(1000);
+        });
     }
-    return series;
-}
 
-QWidget* createLineChartDemo() {
-    return createLineChartDemo(QRandomGenerator::global()->generate());
-}
+  protected:
+    void resizeEvent(QResizeEvent* e) override {
+        QFrame::resizeEvent(e);
+        const int count = width() < 660 ? 3 : 6;
+        if (count == columnCount)
+            return;
+        columnCount = count;
+        for (auto* column : columns)
+            grid->removeWidget(column);
+        for (int i = 0; i < 6; ++i) {
+            grid->addWidget(columns[i], i / count, i % count);
+            grid->setColumnStretch(i, i < count ? 1 : 0);
+        }
+    }
 
-QWidget* createLineChartDemo(quint32 randomSeed) {
-    auto* window=new QWidget;
-    window->setWindowTitle(QStringLiteral("ProGraphics 折线图示例")); window->resize(1200,760);
-    auto* layout=new QVBoxLayout(window);
-    auto* toolbar=new QHBoxLayout;
-    auto* source=new QComboBox; source->setObjectName("lineSource");
-    source->addItems({QStringLiteral("等间隔 X · 8 × 2,048 点"),QStringLiteral("非等间隔 X · 8 × 2,048 点"),
-                      QStringLiteral("实时滚动 · 8 × 2,048 点"),
-                      QStringLiteral("百万点 · 8 × 131,072 点")});
-    auto* follow=new QCheckBox(QStringLiteral("跟随最新数据"));
+  private:
+    QGridLayout*            grid;
+    int                     columnCount = 0;
+    std::array<QWidget*, 6> columns{};
+    void                    updateCounts() {
+        const auto stats = target->lastDrawStats();
+        values[0]->setText(QLocale(QLocale::English).toString(stats.visibleSamples));
+        values[1]->setText(QLocale(QLocale::English).toString(stats.drawnSamples));
+        values[2]->setText(
+            stats.visibleSamples
+                ? QString::number(100. * (1. - double(stats.drawnSamples) / stats.visibleSamples), 'f', 1) + "%"
+                : QStringLiteral("—"));
+    }
+    DemoLineChart*         target;
+    std::array<QLabel*, 6> values{};
+    QTimer                 refresh;
+    QElapsedTimer          interval;
+    QVector<double>        times;
+    quint64                lastBytes = 0;
+};
+} // namespace
+DemoPage* createLineChartDemo(LineScene scene, quint32 randomSeed) {
+    const bool stream = scene != LineScene::Basic, dense = scene == LineScene::Dense;
+    auto*      page  = new DemoPage;
+    auto*      chart = new DemoLineChart;
+    chart->setObjectName("lineChart");
+    chart->setAccessibleName("八路波形");
+    chart->setMinimumSize(180, 100);
+    chart->setAxisName('x', "时间", "μs");
+    chart->setAxisName('y', "幅值", "a.u.");
+    chart->setLegendEnabled(true);
+    page->report(chart);
+    auto* source = new QComboBox(page);
+    source->setObjectName("lineSource");
+    source->addItems({"等间隔 X", "非等间隔 X"});
+    auto* follow = new QCheckBox("跟随最新数据", page);
     follow->setObjectName("lineFollow");
     follow->setChecked(true);
-    follow->hide();
-    auto* sampling=new QCheckBox(QStringLiteral("按像素保留极值"));
+    auto* sampling = new QCheckBox("保留极值", page);
+    sampling->setToolTip("按像素保留极值，缩放后自动恢复原始细节");
     sampling->setObjectName("lineSampling");
-    sampling->setChecked(true);
-    sampling->hide();
-    auto* axes=new QComboBox; axes->addItems({QStringLiteral("双轴"),QStringLiteral("仅 X"),QStringLiteral("仅 Y")});
-    auto* presentation=new QComboBox; presentation->setObjectName("linePresentation");
-    presentation->addItems({QStringLiteral("普通布局"),QStringLiteral("宽且较矮"),QStringLiteral("大字号宽图")});
-    auto* running=new QCheckBox(QStringLiteral("持续供数")); running->setObjectName("lineRunning");
-    auto* rate=new QSpinBox; rate->setObjectName("lineRate"); rate->setRange(0,1000);
-    rate->setSpecialValueText(QStringLiteral("不限速")); rate->setSuffix(QStringLiteral(" 帧/秒"));
-    rate->setSingleStep(5); rate->setAccelerated(true);
-    rate->setToolTip(QStringLiteral("设置数据生成速度上限。0 为不限速，实际速度受当前帧显示完成时间约束。"));
-    auto* hover=new QCheckBox(QStringLiteral("悬浮读数")); hover->setChecked(true);
-    auto* cursors=new QCheckBox(QStringLiteral("双游标")); cursors->setObjectName("lineCursors");
-    auto* fit=new QPushButton(QStringLiteral("恢复全幅"));
-    auto* reload=new QPushButton(QStringLiteral("载入数据"));
-    auto* clear=new QPushButton(QStringLiteral("清空"));
-    toolbar->addWidget(source); toolbar->addWidget(axes); toolbar->addWidget(presentation); toolbar->addStretch();
-    auto* linked=new QPushButton(QStringLiteral("联动测量"));
-    linked->setObjectName("lineLinkDemo");
-    QObject::connect(linked,&QPushButton::clicked,window,[window] {
-        auto* demo=window->findChild<QWidget*>("lineLinkWindow");
-        if (!demo) demo=createLineLinkDemo(window);
-        demo->showNormal();
-        demo->raise();
-        demo->activateWindow();
+    sampling->setChecked(dense);
+    auto* running = new QCheckBox("持续供数");
+    running->setObjectName("lineRunning");
+    auto* fit    = new QPushButton("恢复全幅");
+    auto* reload = new QPushButton(stream ? "重新生成" : "换一组数据");
+    auto* clear  = new QPushButton("清空");
+    source->setVisible(!stream);
+    follow->setVisible(stream);
+    sampling->setVisible(dense);
+    if (!stream)
+        page->tools->addWidget(source);
+    page->tools->addWidget(running);
+    if (stream)
+        page->tools->addWidget(follow);
+    if (dense)
+        page->tools->addWidget(sampling);
+    page->tools->addStretch();
+    page->tools->addWidget(fit);
+    if (!stream)
+        page->tools->addWidget(reload);
+    page->canvas->addWidget(chart, 1);
+    auto* metrics = new LineMetrics(chart, page);
+    page->canvas->addWidget(metrics);
+    page->section("数据与刷新");
+    auto* rate = new QSpinBox;
+    rate->setObjectName("lineRate");
+    rate->setRange(0, 1000);
+    rate->setSingleStep(5);
+    rate->setSpecialValueText("不限速");
+    rate->setSuffix(" 帧/秒");
+    rate->setValue(stream ? 30 : 0);
+    page->field("生成上限", rate);
+    page->options->addWidget(new QLabel(dense ? "8 通道 × 131,072 点" : "8 通道 × 2,048 点"));
+    auto* dataButtons = new QHBoxLayout;
+    if (stream)
+        dataButtons->addWidget(reload);
+    dataButtons->addWidget(clear);
+    page->options->addLayout(dataButtons);
+    page->section("视图与测量");
+    auto* axes = new QComboBox;
+    axes->addItems({"双轴", "仅 X", "仅 Y"});
+    page->field("缩放方向", axes);
+    auto* presentation = new QComboBox;
+    presentation->setObjectName("linePresentation");
+    presentation->addItems({"普通布局", "宽且较矮", "大字号宽图"});
+    page->field("布局预设", presentation);
+    auto* hover = new QCheckBox("悬浮读数");
+    hover->setChecked(true);
+    auto* cursors = new QCheckBox("双游标");
+    cursors->setObjectName("lineCursors");
+    auto* legend = new QCheckBox("显示通道图例");
+    legend->setChecked(true);
+    auto* showStats = new QCheckBox("性能统计");
+    showStats->setChecked(true);
+    for (auto* option : {hover, cursors, legend, showStats})
+        page->options->addWidget(option);
+    using Chart = ProGraphics::LineChart;
+    QObject::connect(legend, &QCheckBox::toggled, chart, [chart](bool on) { chart->setLegendEnabled(on); });
+    QObject::connect(showStats, &QCheckBox::toggled, metrics, &QWidget::setVisible);
+    QObject::connect(hover, &QCheckBox::toggled, chart, &Chart::setHoverEnabled);
+    QObject::connect(cursors, &QCheckBox::toggled, chart, &Chart::setCursorsEnabled);
+    QObject::connect(axes, &QComboBox::currentIndexChanged, chart, [chart](int i) {
+        chart->setInteractionAxes(i == 1 ? Qt::Horizontal : i == 2 ? Qt::Vertical : Qt::Horizontal | Qt::Vertical);
     });
-    toolbar->addWidget(linked);
-    auto* axisDemo = new QPushButton(QStringLiteral("坐标与标注"));
-    axisDemo->setObjectName("lineAxisDemo");
-    QObject::connect(axisDemo, &QPushButton::clicked, window, [window] {
-        auto* demo = window->findChild<QWidget*>("lineAxisWindow");
-        if (!demo) demo = createLineAxisDemo(window);
-        demo->showNormal();
-        demo->raise();
-        demo->activateWindow();
-    });
-    toolbar->addWidget(axisDemo);
-    toolbar->addWidget(fit); toolbar->addWidget(reload); toolbar->addWidget(clear); layout->addLayout(toolbar);
-    auto* feedToolbar=new QHBoxLayout;
-    feedToolbar->addWidget(running); feedToolbar->addWidget(new QLabel(QStringLiteral("生成速度上限:")));
-    feedToolbar->addWidget(rate); feedToolbar->addWidget(hover); feedToolbar->addWidget(cursors);
-    feedToolbar->addWidget(follow); feedToolbar->addWidget(sampling); feedToolbar->addStretch(); layout->addLayout(feedToolbar);
-    auto* chart=new DemoLineChart; chart->setObjectName("lineChart"); chart->setMinimumSize(200,120);
-    chart->setAxisName('x',QStringLiteral("时间"),QStringLiteral("μs"));
-    chart->setAxisName('y',QStringLiteral("幅值"),QStringLiteral("a.u."));
-    layout->addWidget(chart,1);
-    chart->setLegendEnabled(true);
-    feedToolbar->insertWidget(0, createThemeSelector(window, {chart}));
-    feedToolbar->addWidget(chartExportButton(chart));
-    auto* instructions=new QLabel(QStringLiteral("滚轮：以鼠标为中心缩放 · 左键拖动：平移 · Shift：仅 X · Ctrl：仅 Y · 双击 / Home：全幅\n"
-        "开启双游标后：Alt + 左键放置 / 拖动 A，Alt + 右键放置 / 拖动 B · Esc 清除游标 · 换帧保留当前视图"));
-    instructions->setWordWrap(true); layout->addWidget(instructions);
-    auto generator=std::make_shared<QRandomGenerator>(randomSeed);
-    auto rolling=std::make_shared<RollingFeed>();
-    auto load=[chart,source,generator,rolling] {
-        if (source->currentIndex()>=2) return rolling->reset(*chart,source->currentIndex()==3?131072:2048);
-        auto batch=randomSeries(source->currentIndex()==1,*generator);
-        return chart->setSeries(std::move(batch));
-    };
-    auto* feed=new LineDemoFeed(chart,[chart,source,follow,rolling,load] {
-        return source->currentIndex()>=2 ? rolling->append(*chart,follow->isChecked()) : load();
-    },window);
-    QObject::connect(presentation,&QComboBox::currentIndexChanged,window,[window,chart](int index) {
-        const int pointSize=index==2?16:10;
-        for(char axis:{'x','y'}) {
-            auto ticks=axis=='x'?chart->config().ticks.x.style:chart->config().ticks.y.style;
-            auto name=axis=='x'?chart->config().names.x.style:chart->config().names.y.style;
-            ticks.fontSize=name.fontSize=pointSize; chart->setTicksStyle(axis,ticks); chart->setAxisNameStyle(axis,name);
+    QObject::connect(presentation, &QComboBox::currentIndexChanged, chart, [chart](int index) {
+        for (char axis : {'x', 'y'}) {
+            auto ticks     = axis == 'x' ? chart->config().ticks.x.style : chart->config().ticks.y.style;
+            auto name      = axis == 'x' ? chart->config().names.x.style : chart->config().names.y.style;
+            ticks.fontSize = name.fontSize = index == 2 ? 16 : 10;
+            chart->setTicksStyle(axis, ticks);
+            chart->setAxisNameStyle(axis, name);
         }
-        window->resize(index?1240:1200,index==2?520:(index?420:760));
+        chart->setMaximumHeight(index ? index == 2 ? 215 : 170 : QWIDGETSIZE_MAX);
     });
-    QObject::connect(rate,&QSpinBox::valueChanged,window,[feed](int hz) { feed->setRateHz(hz); });
-    QObject::connect(running,&QCheckBox::toggled,window,[feed,source,reload](bool on) {
-        source->setEnabled(!on); reload->setEnabled(!on); feed->setRunning(on);
-    });
-    QObject::connect(hover,&QCheckBox::toggled,chart,&ProGraphics::LineChart::setHoverEnabled);
-    QObject::connect(cursors,&QCheckBox::toggled,chart,&ProGraphics::LineChart::setCursorsEnabled);
-    QObject::connect(fit,&QPushButton::clicked,chart,&ProGraphics::LineChart::resetView);
-    QObject::connect(clear,&QPushButton::clicked,chart,[chart,running] { running->setChecked(false); chart->clear(); });
-    QObject::connect(reload,&QPushButton::clicked,window,load);
-    const auto setSampling=[chart,source,sampling] {
-        using Mode=ProGraphics::LineChart::SamplingMode;
-        chart->setSamplingMode(source->currentIndex()==3 && sampling->isChecked()?Mode::PixelExtrema:Mode::FullResolution,32);
+    auto       generator = std::make_shared<QRandomGenerator>(randomSeed);
+    auto       rolling   = std::make_shared<RollingFeed>();
+    const auto load      = [=] {
+        if (stream)
+            return rolling->reset(*chart, dense ? 131072 : 2048);
+        return chart->setSeries(randomSeries(source->currentIndex() == 1, *generator));
     };
-    QObject::connect(sampling,&QCheckBox::toggled,chart,setSampling);
-    QObject::connect(source,&QComboBox::currentIndexChanged,window,[chart,load,follow,sampling,setSampling](int index) {
-        chart->clearViewHistory();
-        follow->setVisible(index>=2);
-        sampling->setVisible(index==3);
-        setSampling();
-        load();
-        if (index<2) chart->fitToData();
+    auto* feed =
+        new LineDemoFeed(chart, [=] { return stream ? rolling->append(*chart, follow->isChecked()) : load(); }, page);
+    feed->setRateHz(rate->value());
+    QObject::connect(rate, &QSpinBox::valueChanged, feed, [feed](int hz) { feed->setRateHz(hz); });
+    QObject::connect(running, &QCheckBox::toggled, feed, [=](bool on) {
+        source->setEnabled(!on);
+        reload->setEnabled(!on);
+        feed->setRunning(on && page->isDemoActive());
     });
+    QObject::connect(
+        page, &DemoPage::activeChanged, feed, [=](bool active) { feed->setRunning(active && running->isChecked()); });
+    QObject::connect(fit, &QPushButton::clicked, chart, &Chart::resetView);
+    QObject::connect(clear, &QPushButton::clicked, chart, [=] {
+        running->setChecked(false);
+        chart->clear();
+    });
+    QObject::connect(reload, &QPushButton::clicked, chart, load);
+    const auto setSampling = [=] {
+        chart->setSamplingMode(dense && sampling->isChecked() ? Chart::SamplingMode::PixelExtrema
+                                                              : Chart::SamplingMode::FullResolution,
+                               32);
+    };
+    QObject::connect(sampling, &QCheckBox::toggled, chart, setSampling);
+    QObject::connect(source, &QComboBox::currentIndexChanged, chart, [=] {
+        chart->clearViewHistory();
+        load();
+        chart->fitToData();
+    });
+    setSampling();
     load();
-    return window;
+    page->tip->setText(
+        dense ? "切换极值保留，对比绘制点数。滚轮放大局部后自动恢复逐点绘制。"
+              : "滚轮缩放，左键平移，双击恢复全幅。点击图例隐藏通道，启用双游标后用 Alt + 左 / 右键放置 A、B。");
+    if (scene == LineScene::Stream)
+        running->setChecked(true);
+    return page;
 }

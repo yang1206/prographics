@@ -22,7 +22,7 @@ line->setTheme(theme);
 line->setAxisColor('y', QColor("#24598c"));
 ```
 
-在示例主窗口、静态快照窗口或折线图示例中使用“图表主题”下拉框，可对照浅色和深色。切换到深色使用 `chart->setTheme(ProGraphics::ChartTheme::dark())`。
+点击示例左下角的“切换深色”或“切换浅色”，所有已打开的页面和新页面都使用选中的主题。切换到深色使用 `chart->setTheme(ProGraphics::ChartTheme::dark())`。
 
 ## 设置规则
 

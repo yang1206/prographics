@@ -48,7 +48,9 @@ Qt 容器共享采样数组。提交时校验数据并计算极值，下一次�
 
 ## 示例与复测
 
-启用 PROGRAPHICS_BUILD_EXAMPLES，构建 ProGraphicsPanels。Windows 多配置 Release 示例在 build/bin/Release。Qt 运行库需在 PATH 中。
+在示例中心选择“波形分析 → 八通道子图”，可切换时间轴联动、模拟 CH6 缺测或在参数设置中改变每通道点数。
+
+独立验证和基准测试仍使用 `ProGraphicsPanels`。启用 `PROGRAPHICS_BUILD_EXAMPLES` 或 `PROGRAPHICS_BUILD_BENCHMARKS` 后，使用 `cmake --build build --config Release --target ProGraphicsPanels` 单独构建该工具。Windows 多配置 Release 示例在 build/bin/Release。Qt 运行库需在 PATH 中。
 
 ```powershell
 .\build\bin\Release\ProGraphicsPanels.exe 4096

@@ -404,24 +404,23 @@ prpd->setTicksFormatter('y', [](float value) {
 
 启用 `PROGRAPHICS_BUILD_EXAMPLES` 后可构建 `ProGraphicsExamples`。实时和离线示例都默认勾选 **PRPD 自适应布局** 和 **PRPS 自适应布局**，库本身仍默认关闭。离线示例只显示当前页对应的开关。
 
-- **实时示例** 在左侧生成数据，拖动两张图之间的分隔条或调整窗口宽度，观察相位轴的变化。取消勾选可对比原布局，点击“重置”会重新勾选。
-- **离线示例** 打开后默认显示“50 周期示例”，每个周期 720 个采样点。切换顶部的“PRPS 自适应布局”可用同一批合成数据比较两种布局。选择“逐事件序列”后可填写事件数量并点击“生成数据”。切换到 PRPD 页签后，可选择“矩形选区”或“多边形圈选”，提交后查看选区的相位和幅值范围。
+- **实时 PRPD / PRPS** 默认连续生成双峰脉冲，可在“参数设置”中切换至正弦与噪声。拖动两张图之间的分隔条或调整窗口宽度，观察相位轴的变化。取消勾选可对比原布局，点击“重置参数”会重新勾选。
+- **离线快照** 打开后默认显示“50 周期示例”，每个周期 720 个采样点。切换参数设置中的“PRPS 自适应布局”可用同一批合成数据比较两种布局。选择“逐事件序列”后可填写事件数量并点击“生成数据”。切换到 PRPD 页签后，可选择“矩形选区”或“多边形圈选”，提交后查看选区的相位和幅值范围。
 
-在示例左侧选择 **调试工具 → 性能压力测试**，设置通道数、相位点数、周期速率和测试时长，开始测试后可导出 CSV。比较性能时使用 Release，并保持设备、窗口尺寸、屏幕缩放和负载一致。
+在示例左侧选择 **开发工具 → 性能压力测试**，设置通道数、相位点数、周期速率和测试时长，进入计时并结束测试后可导出 CSV。切换页面或查看源码会停止当前测试。比较性能时使用 Release，并保持设备、窗口尺寸、屏幕缩放和负载一致。
 
-也可以从可执行文件所在目录运行：
+自动压测需要启用 `PROGRAPHICS_BUILD_BENCHMARKS`，构建 `ProGraphicsBenchmarks` 后从可执行文件所在目录运行。
 
 ```powershell
-.\ProGraphicsExamples.exe --stress
-.\ProGraphicsExamples.exe --stress-auto daily.csv --stress-preset daily --stress-warmup 10 --stress-duration 60
-.\ProGraphicsExamples.exe --stress-auto dense.csv --stress-preset dense --stress-adaptive --stress-warmup 12 --stress-duration 1800
+.\ProGraphicsBenchmarks.exe --stress-auto daily.csv --stress-preset daily --stress-warmup 10 --stress-duration 60
+.\ProGraphicsBenchmarks.exe --stress-auto dense.csv --stress-preset dense --stress-adaptive --stress-warmup 12 --stress-duration 1800
 ```
 
 预设支持 `daily`（日常负载）、`dense`（稠密高压）、`steady`（重复周期）和 `range`（幅值变化）。自动压测加 `--stress-adaptive` 开启 PRPS 自适应布局。CSV 父目录需已存在，自动运行正常完成并保存报告返回 0，参数错误、取消或保存失败返回 2。
 
 ### 复测单项与三图负载
 
-启用 `PROGRAPHICS_BUILD_TESTS` 后单独构建 `ProGraphicsBenchmark` 目标。在可执行文件所在目录运行以下命令，需要支持 OpenGL 4.1 的图形环境。
+启用 `PROGRAPHICS_BUILD_BENCHMARKS` 或 `PROGRAPHICS_BUILD_TESTS` 后单独构建 `ProGraphicsBenchmark` 目标（单数，专项绘制基准）。在可执行文件所在目录运行以下命令，需要支持 OpenGL 4.1 的图形环境。
 
 ```powershell
 .\ProGraphicsBenchmark.exe --verify

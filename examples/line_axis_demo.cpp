@@ -6,21 +6,15 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <cmath>
+#include "demo_page.h"
 #include "line_chart_demo.h"
-#include "theme_selector.h"
-#include "chart_export_dialog.h"
-
-QWidget* createLineAxisDemo(QWidget* parent) {
+DemoPage* createLineAxisDemo() {
     using Chart  = ProGraphics::LineChart;
-    auto* window = new QWidget(parent, Qt::Window);
-    window->setAttribute(Qt::WA_DeleteOnClose);
+    auto* window = new DemoPage;
     window->setObjectName("lineAxisWindow");
-    window->setWindowTitle(QStringLiteral("ProGraphics · 坐标与标注"));
-    window->resize(1050, 590);
-    auto* layout = new QVBoxLayout(window);
-    auto* top    = new QHBoxLayout;
-    layout->addLayout(top);
-    auto* chart = new Chart;
+    auto* layout = window->canvas;
+    auto* top    = window->tools;
+    auto* chart  = new Chart;
     chart->setMinimumSize(380, 220);
     chart->setObjectName("axisChart");
     chart->setAccessibleName(QStringLiteral("衰减信号与报警阈值"));
@@ -58,11 +52,12 @@ QWidget* createLineAxisDemo(QWidget* parent) {
     auto* log   = new QCheckBox(QStringLiteral("对数幅值"));
     auto* milli = new QCheckBox(QStringLiteral("毫伏"));
     log->setObjectName("axisLog");
+    window->section("坐标显示");
     for (auto* toggle : {time, log, milli}) {
         toggle->setChecked(true);
-        top->addWidget(toggle);
+        window->options->addWidget(toggle);
     }
-    top->addStretch();
+
     auto* save    = new QPushButton(QStringLiteral("保存视图"));
     auto* restore = new QPushButton(QStringLiteral("恢复视图"));
     auto* reset   = new QPushButton(QStringLiteral("重置标注"));
@@ -70,24 +65,14 @@ QWidget* createLineAxisDemo(QWidget* parent) {
     restore->setObjectName("restoreView");
     for (auto* button : {save, restore, reset})
         top->addWidget(button);
-    auto* selector = createThemeSelector(window, {chart});
-    selector->setCurrentIndex(1);
-    top->addWidget(selector);
-    top->addWidget(chartExportButton(chart));
-    auto* bottom = new QHBoxLayout;
-    auto* title  = new QLineEdit(markers.first().text);
+    top->addStretch();
+    window->report(chart);
+    window->section("标注");
+    auto* title = new QLineEdit(markers.first().text);
     title->setMaxLength(30);
-    title->setMaximumWidth(135);
-    title->setAccessibleName(QStringLiteral("阈值名称"));
-    auto* label = new QLabel(QStringLiteral("阈值名称"));
-    label->setBuddy(title);
-    bottom->addWidget(label);
-    bottom->addWidget(title);
-    auto* tip = new QLabel(
-        QStringLiteral("拖动标注线，F6 切换标注，方向键微调，Esc 取消，Delete 删除。保存的视图仅在本窗口有效。"));
-    tip->setWordWrap(true);
-    bottom->addWidget(tip, 1);
-    layout->addLayout(bottom);
+    window->field("阈值名称", title);
+    window->setOptionsVisible(true);
+    window->tip->setText("拖动标注线，F6 切换标注，方向键微调，Esc 取消，Delete 删除。视图仅保存到当前会话。");
     QObject::connect(time, &QCheckBox::toggled, chart, [=](bool on) {
         Chart::AxisOptions ms;
         ms.suffix = " ms";

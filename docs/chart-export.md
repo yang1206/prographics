@@ -1,6 +1,6 @@
 # 图表报告输出
 
-`ChartExport` 支持 `LineChart`、`PRPDChart` 和 `PRPSChart`。在示例的折线图、坐标轴、实时及离线局放页面点击“报告输出”或“导出 PRPD / PRPS”，设置标题、宽高、DPI 和图层。所有文件均在本机生成。
+`ChartExport` 支持 `LineChart`、`PRPDChart` 和 `PRPSChart`。在示例的图表页点击右上角的“导出”。双图页面可按图表分别导出，离线快照导出当前页签。打开导出窗口后，设置标题、宽高、DPI 和图层。所有文件均在本机生成。
 
 ## 保存与嵌入
 

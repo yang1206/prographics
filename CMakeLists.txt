@@ -10,6 +10,7 @@ project(ProGraphics
 # 设置CMake选项
 option(BUILD_SHARED_LIBS "Build shared libraries" ON)
 option(PROGRAPHICS_BUILD_EXAMPLES "Build ProGraphics examples" ON)
+option(PROGRAPHICS_BUILD_BENCHMARKS "Build the ProGraphics automation and benchmark runner" OFF)
 option(PROGRAPHICS_BUILD_TESTS "Build ProGraphics regression tests" OFF)
 option(PROGRAPHICS_INSTALL "Install ProGraphics targets" ${PROJECT_IS_TOP_LEVEL})
 
@@ -232,9 +233,12 @@ if (PROGRAPHICS_INSTALL)
     )
 endif ()
 
-# 构建示例
-if (PROGRAPHICS_BUILD_EXAMPLES)
+# 自动验收和示例中心共用页面，可独立选择入口。
+if (PROGRAPHICS_BUILD_EXAMPLES OR PROGRAPHICS_BUILD_BENCHMARKS)
     add_subdirectory(examples)
+endif ()
+if (PROGRAPHICS_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif ()
 
 # 数值与选区回归均无需 OpenGL 上下文。
@@ -321,16 +325,6 @@ if (PROGRAPHICS_BUILD_TESTS)
     add_test(NAME ProGraphics.LineAxis COMMAND ProGraphicsLineAxisTests)
     set_tests_properties(ProGraphics.LineAxis PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    add_executable(ProGraphicsStreamBenchmark EXCLUDE_FROM_ALL tests/line_stream_benchmark.cpp)
-    target_link_libraries(ProGraphicsStreamBenchmark PRIVATE ProGraphics::ProGraphics)
-    if (MSVC)
-        target_compile_options(ProGraphicsStreamBenchmark PRIVATE /utf-8)
-    endif ()
-    add_executable(ProGraphicsCursorBenchmark EXCLUDE_FROM_ALL tests/cursor_benchmark.cpp)
-    target_link_libraries(ProGraphicsCursorBenchmark PRIVATE ProGraphics::ProGraphics)
-    if (MSVC)
-        target_compile_options(ProGraphicsCursorBenchmark PRIVATE /utf-8)
-    endif ()
     if (WIN32)
         set_tests_properties(ProGraphics.LineChart PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     else ()
@@ -386,7 +380,20 @@ if (PROGRAPHICS_BUILD_TESTS)
         add_test(NAME ProGraphics.ChartSelectionGL COMMAND ProGraphicsChartSelectionTests --gl)
         add_test(NAME ProGraphics.PRPSLayoutGL COMMAND ProGraphicsPRPSLayoutTests --gl)
     endif ()
+endif ()
 
+# 旧的专项基准仍可单独构建，不注册为 CTest 用例。
+if (PROGRAPHICS_BUILD_BENCHMARKS OR PROGRAPHICS_BUILD_TESTS)
+    add_executable(ProGraphicsStreamBenchmark EXCLUDE_FROM_ALL tests/line_stream_benchmark.cpp)
+    target_link_libraries(ProGraphicsStreamBenchmark PRIVATE ProGraphics::ProGraphics)
+    if (MSVC)
+        target_compile_options(ProGraphicsStreamBenchmark PRIVATE /utf-8)
+    endif ()
+    add_executable(ProGraphicsCursorBenchmark EXCLUDE_FROM_ALL tests/cursor_benchmark.cpp)
+    target_link_libraries(ProGraphicsCursorBenchmark PRIVATE ProGraphics::ProGraphics)
+    if (MSVC)
+        target_compile_options(ProGraphicsCursorBenchmark PRIVATE /utf-8)
+    endif ()
     # Manual, hardware-dependent measurement. Keep it outside the pass/fail test suite.
     add_executable(ProGraphicsBenchmark EXCLUDE_FROM_ALL tests/chart_benchmark.cpp)
     target_link_libraries(ProGraphicsBenchmark PRIVATE ProGraphics::ProGraphics)

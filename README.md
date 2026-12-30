@@ -47,10 +47,35 @@ ProGraphics 是基于 Qt Widgets 和 OpenGL 的工业信号图表库，支持实
 ### 构建选项
 
 - `BUILD_SHARED_LIBS`: 构建动态库 (默认: ON)
-- `PROGRAPHICS_BUILD_EXAMPLES`: 构建示例程序 (默认: ON)
+- `PROGRAPHICS_BUILD_EXAMPLES` 构建交互式示例中心，默认开启。
+- `PROGRAPHICS_BUILD_BENCHMARKS` 构建自动验收和压力测试程序，默认关闭。
+- `PROGRAPHICS_BUILD_TESTS` 构建 CTest 回归测试，默认关闭。
 
-### 安装
+### 运行示例
 
+构建 `ProGraphicsExamples`，Windows 多配置 Release 版本位于 `build/bin/Release`。直接运行会打开实时滚动。左侧可以按名称、图表类型或功能搜索，按 Enter 打开首项。原来的示例页面启动参数已移除。
+
+| 分组 | 示例 |
+| --- | --- |
+| 波形分析 | 多序列折线、实时滚动、百万点波形、八通道子图 |
+| 交互测量 | 联动测量、坐标与标注 |
+| 局部放电 | 实时 PRPD / PRPS、离线快照 |
+| 开发工具 | 性能压力测试 |
+
+各页顶部提供“查看源码”和“参数设置”。图表页支持[导出](docs/chart-export.md)，压力测试可导出 CSV。切换页面或查看源码时暂停实时供数，返回时沿用当前设置。离开压力测试会结束本次测试。左下角可统一切换深浅色主题。
+
+### 自动验收和压测
+
+原先调用 `ProGraphicsExamples.exe` 的自动化脚本请改用 `ProGraphicsBenchmarks.exe`，保留 `--line-auto` 和 `--stress-auto` 的参数。该目标可独立于示例程序和单元测试构建。运行时会打开真实窗口，需要可用的 OpenGL 4.1 图形环境。
+
+```powershell
+cmake -S . -B build -DPROGRAPHICS_BUILD_BENCHMARKS=ON
+cmake --build build --config Release --target ProGraphicsBenchmarks
+.\build\bin\Release\ProGraphicsBenchmarks.exe --line-auto build/gallery.json
+.\build\bin\Release\ProGraphicsBenchmarks.exe --stress-auto build/daily.csv
+```
+
+每次仅运行一种模式。界面验收会在 JSON 文件旁保存截图，压测参数见[局放手册](docs/prpd-prps-manual.md#示例与压力测试)。输出目录需提前创建。退出码 0 表示完成且通过，1 表示界面验收失败或报告写入失败，2 表示参数错误、取消或压测失败。
 
 ## 安装
 

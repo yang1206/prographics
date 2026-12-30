@@ -5,17 +5,18 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include <numbers>
+#include "demo_page.h"
 #include "line_chart_demo.h"
 #include "prographics/charts/line/line_chart_link.h"
-#include "theme_selector.h"
 
 namespace {
 using Chart = ProGraphics::LineChart;
 
-Chart* addWaveform(QVBoxLayout* layout, bool voltage) {
-    auto* chart = new Chart;
+Chart* addWaveform(DemoPage* page, bool voltage) {
+    auto* layout = page->canvas;
+    auto* chart  = new Chart;
     chart->setObjectName(voltage ? "voltageChart" : "currentChart");
-    chart->setMinimumSize(300, 160);
+    chart->setMinimumSize(270, 105);
     chart->setAxisName('x', QStringLiteral("时间"), voltage ? "ms" : "μs");
     chart->setAxisName('y', voltage ? QStringLiteral("电压") : QStringLiteral("电流"), voltage ? "V" : "mA");
     Chart::Series s;
@@ -28,7 +29,6 @@ Chart* addWaveform(QVBoxLayout* layout, bool voltage) {
         s.y.append(voltage ? 3 * std::sin(phase) : 18 * std::sin(phase - .45) + 2 * std::sin(phase * 3));
     }
     chart->setSeries({s});
-    chart->setTheme(ProGraphics::ChartTheme::dark());
     chart->setCrosshairEnabled(true);
     chart->setBoxZoomEnabled(true);
     chart->setCursorsEnabled(true);
@@ -53,23 +53,19 @@ Chart* addWaveform(QVBoxLayout* layout, bool voltage) {
     QObject::connect(undo, &QPushButton::clicked, chart, &Chart::undoView);
     QObject::connect(redo, &QPushButton::clicked, chart, &Chart::redoView);
     QObject::connect(fit, &QPushButton::clicked, chart, &Chart::resetView);
+    page->report(chart, voltage ? "导出电压" : "导出电流");
     layout->addLayout(bar);
     layout->addWidget(chart, 1);
     return chart;
 }
 } // namespace
 
-QWidget* createLineLinkDemo(QWidget* parent) {
-    auto* window = new QWidget(parent, Qt::Window);
+DemoPage* createLineLinkDemo() {
+    auto* window = new DemoPage;
     window->setObjectName("lineLinkWindow");
-    window->setAttribute(Qt::WA_DeleteOnClose);
-    window->setWindowTitle(QStringLiteral("ProGraphics · 双通道联动测量"));
-    window->resize(1080, 780);
-    auto* layout = new QVBoxLayout(window);
-    auto* top    = new QHBoxLayout;
-    layout->addLayout(top);
-    auto* voltage = addWaveform(layout, true);
-    auto* current = addWaveform(layout, false);
+    auto* top     = window->tools;
+    auto* voltage = addWaveform(window, true);
+    auto* current = addWaveform(window, false);
     auto* group   = new ProGraphics::LineChartLink(window);
     group->addChart(voltage);
     group->addChart(current, {-1, .001});
@@ -81,19 +77,29 @@ QWidget* createLineLinkDemo(QWidget* parent) {
         top->addWidget(control);
     }
     top->addStretch();
-    auto* theme = createThemeSelector(window, {voltage, current});
-    theme->setCurrentIndex(1);
-    top->addWidget(theme);
-    QObject::connect(view, &QCheckBox::toggled, group, [group](bool on) {
-        group->setViewAxes(on ? Qt::Orientations(Qt::Horizontal) : Qt::Orientations{});
-    });
+    window->section("联动方式");
+    auto* linkY = new QCheckBox("同时联动幅值轴");
+    window->options->addWidget(linkY);
+    auto* measure = new QCheckBox("双游标测量");
+    measure->setChecked(true);
+    window->options->addWidget(measure);
+    auto* note = new QLabel("上图以毫秒显示，下图以微秒显示。默认仅同步时间，幅值独立缩放。");
+    note->setWordWrap(true);
+    window->options->addWidget(note);
+    const auto updateLink = [=] {
+        linkY->setEnabled(view->isChecked());
+        group->setViewAxes(!view->isChecked()   ? Qt::Orientations{}
+                           : linkY->isChecked() ? Qt::Horizontal | Qt::Vertical
+                                                : Qt::Horizontal);
+    };
+    QObject::connect(view, &QCheckBox::toggled, group, updateLink);
+    QObject::connect(linkY, &QCheckBox::toggled, group, updateLink);
     for (auto* chart : {voltage, current}) {
+        QObject::connect(measure, &QCheckBox::toggled, chart, &Chart::setCursorsEnabled);
         QObject::connect(box, &QCheckBox::toggled, chart, &Chart::setBoxZoomEnabled);
         QObject::connect(cross, &QCheckBox::toggled, chart, &Chart::setCrosshairEnabled);
     }
-    auto* hint = new QLabel(QStringLiteral(
-        "关闭框选后左键平移。Shift 限定 X 轴，Ctrl 限定 Y 轴。Alt + 左键或右键放置 A、B 游标。Home 恢复全幅。"));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
+    window->tip->setText(
+        "左键框选，关闭框选后可平移。Shift 限定 X 轴，Ctrl 限定 Y 轴。Alt + 左 / 右键放置 A、B 游标。");
     return window;
 }
