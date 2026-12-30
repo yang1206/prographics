@@ -22,6 +22,12 @@ public:
         QVector<double> x;                  ///< 非空时必须与 y 等长、按 X 非递减排序。
         QVector<double> y;                  ///< 所有 X/Y 必须有限；空序列合法。
     };
+    /// 按 id 追加原始采样。等间隔序列只提供 y，显式 X 序列同时提供 x。
+    struct SampleBatch {
+        QString id;
+        QVector<double> y;
+        QVector<double> x;
+    };
     struct Sample {
         QString seriesId;
         qsizetype index = 0;
@@ -33,7 +39,12 @@ public:
     /// 原子替换整个多序列快照；无效批次返回 false 并保留原数据。
     /// 首次非空数据自动适配；后续换帧保留可视范围。Qt 容器按需共享。
     bool setSeries(QVector<Series> series);
-    const QVector<Series>& series() const { return m_series; }
+    /// 原子追加已注册的序列。maxSamples 限制本批各非空通道保留的最新点数，0 表示不限长。
+    /// 默认保留当前视图。滚动时游标跟随原采样，采样过期后清除。
+    bool appendSamples(const QVector<SampleBatch>& batches, qsizetype maxSamples = 0);
+    /// 按时间顺序读取快照。回绕后首次读取需要整理数据，返回的引用仅有效到下一次修改。
+    const QVector<Series>& series() const;
+    qsizetype sampleCount(const QString& id) const;
     void clear();
     bool setSeriesVisible(const QString& id, bool visible);
     bool setSeriesColor(const QString& id, const QColor& color);
@@ -62,6 +73,8 @@ public:
     void clearCursors();
     /// 用于诊断数据上传与视图交互；上下文重建也计为一次上传。
     quint64 dataUploadCount() const { return m_uploads; }
+    /// 累计写入波形顶点缓冲的字节数，包括环形接缝和上下文重建。
+    quint64 dataUploadBytes() const;
 
     /// 开启行优先子图模式。每个位置对应 setSeries 的一条序列，空 y 清空该区。
     /// 空布局恢复普通模式。切换布局清空数据。
@@ -115,6 +128,8 @@ private:
     struct Cursor { QString id; qsizetype index = -1; };
     static bool valid(Range range);
     static double xAt(const Series& series, qsizetype index);
+    void refreshData(bool hasData, bool replacement);
+    bool uploadSeries();
     const Series* findSeries(const QString& id) const;
     std::optional<Sample> nearestSample(QPointF position, double radius) const;
     Qt::Orientations axesFor(Qt::KeyboardModifiers modifiers) const;
@@ -129,8 +144,9 @@ private:
 
     QVector<Series> m_series;
     Range m_x, m_y;
-    QVector<Range> m_seriesY;
-    bool m_initialFit = true, m_dirty = true;
+    struct Data;
+    std::unique_ptr<Data> m_data;
+    bool m_initialFit = true;
     bool m_hoverEnabled = true, m_cursorsEnabled = false;
     bool m_panning = false;
     int m_dragCursor = -1;

@@ -1,6 +1,6 @@
 # ProGraphics
 
-ProGraphics 是一个基于 Qt 和 OpenGL 的现代化数据可视化图表库，提供了简单的 3D 图表渲染功能。
+ProGraphics 是基于 Qt Widgets 和 OpenGL 的工业信号图表库，支持实时波形、多通道分析和局部放电数据展示。
 
 [![Windows Build](https://github.com/yang1206/prographics/actions/workflows/windows-build.yml/badge.svg)](https://github.com/yang1206/prographics/actions/workflows/windows-build.yml)
 [![macOS Build](https://github.com/yang1206/prographics/actions/workflows/macos-build.yml/badge.svg)](https://github.com/yang1206/prographics/actions/workflows/macos-build.yml)
@@ -10,13 +10,16 @@ ProGraphics 是一个基于 Qt 和 OpenGL 的现代化数据可视化图表库�
 ## 特性
 
 - 基于现代 OpenGL (4.1 Core Profile) 的高性能渲染
-- 专业的 3D 数据可视化图表组件
-- 通用多序列折线图，支持独立 X/Y 缩放、悬浮读数和双游标（[使用说明](docs/line-chart-manual.md)）
+- PRPD 相幅分布和 PRPS 三维脉冲序列，支持实时数据、静态快照和自适应布局（[使用说明](docs/prpd-prps-manual.md)）
+- 三种图表共用可选的深浅色主题，可自定义坐标、图例、游标和选区（[主题设置](docs/chart-theme.md)）
+- 通用多序列折线图，支持整帧替换、批量追加、滚动窗口、独立 X/Y 缩放、悬浮读数和双游标（[使用说明](docs/line-chart-manual.md)）
 - 单画布多子图折线图，支持分区量程、联动缩放和时间游标（[八通道示例与接口](docs/line_panels.md)）
 - 灵活的相机控制系统
 - 高质量文本渲染
 - 支持材质和纹理系统
 - 跨平台支持 (Windows & macOS)
+
+后续工作见[工业图表分批改进计划](docs/industrial-charts.md)。
 
 ## 系统要求
 

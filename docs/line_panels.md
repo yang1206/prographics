@@ -14,7 +14,7 @@ cfg.names.y.unit = "mV";
 chart->setConfig(cfg);
 ```
 
-每次事件只调用一次 setSeries。按行排列，索引从 0 开始，第一行是 CH1、CH2。空通道保留 id 和槽位，省略末尾通道也会清空对应波形。无效批次返回 false 并保留旧快照，应用需要决定是否清空。
+完整事件每次只调用一次 setSeries。连续采样可先注册通道，再调用 [appendSamples()](line-chart-manual.md#实时追加与滚动窗口) 追加指定 ID 的新点，未更新的子图保留原数据。按行排列，索引从 0 开始，第一行是 CH1、CH2。空通道保留 id 和槽位，省略末尾通道也会清空对应波形。无效批次返回 false 并保留旧快照，应用需要决定是否清空。
 
 ```cpp
 // CKP60 的 waves 为 const QVector<PulseDisplayWaveform>&，rateGHz 必须为正。

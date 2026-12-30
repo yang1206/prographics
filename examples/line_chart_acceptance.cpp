@@ -431,8 +431,44 @@ private:
                         check(feed.displayed==feed.submitted && !feed.pending && feed.rejected==0,"rate changes preserve all submitted frames");
                         feedCounts={{"submitted",qint64(feed.submitted)},{"displayed",qint64(feed.displayed)},
                                     {"rejected",qint64(feed.rejected)},{"pending",feed.pending}};
-                        finish();
+                        streamChecks();
                     });
+                });
+            });
+        });
+    }
+    void streamChecks() {
+        auto* source = window->findChild<QComboBox*>("lineSource");
+        auto* follow = window->findChild<QCheckBox*>("lineFollow");
+        check(source && source->count() >= 3 && follow, "demo provides a rolling window");
+        if (!source || !follow || source->count() < 3) {
+            finish();
+            return;
+        }
+        source->setCurrentIndex(2);
+        chart->grabFramebuffer();
+        const auto initial = chart->dataUploadBytes();
+        running->setChecked(true);
+        QTimer::singleShot(500, this, [this, follow, initial] {
+            running->setChecked(false);
+            chart->grabFramebuffer();
+            const auto right = chart->xRange().max;
+            const auto bytes = chart->dataUploadBytes();
+            check(chart->sampleCount("CH1") == 2048 && right > 20.47 &&
+                      near(right, chart->series().first().xStart + 20.47) && bytes > initial &&
+                      bytes - initial < 8 * 2048 * sizeof(double),
+                  "rolling demo follows the newest data with partial uploads");
+            QTimer::singleShot(150, this, [this, follow, right, bytes] {
+                check(chart->dataUploadBytes() == bytes && near(chart->xRange().max, right), "paused feed stays still");
+                follow->setChecked(false);
+                running->setChecked(true);
+                QTimer::singleShot(400, this, [this, right, bytes] {
+                    running->setChecked(false);
+                    chart->grabFramebuffer();
+                    check(chart->dataUploadBytes() > bytes && near(chart->xRange().max, right) &&
+                              chart->series().first().xStart + 20.47 > right,
+                          "resume with a fixed viewport");
+                    finish();
                 });
             });
         });
