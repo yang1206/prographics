@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QRandomGenerator>
@@ -16,6 +17,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QWheelEvent>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -70,6 +72,18 @@ QVector<Chart::Series> waveforms() {
     }
     return result;
 }
+// 按真实控件的坐标读取用户看到的顺序，独立于 ID 查询和 QAction 的创建顺序。
+QStringList visibleLegendLabels(QWidget* container, Qt::Orientation orientation) {
+    QMap<int, QString> labels;
+    for (auto* item : container->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (!item->isVisible() || !item->defaultAction() || !item->defaultAction()->objectName().startsWith("legend."))
+            continue;
+        const auto point = item->mapTo(container, item->rect().center());
+        labels.insert(orientation == Qt::Horizontal ? point.x() : point.y(), item->text());
+    }
+    return labels.values();
+}
+
 void checkLightweightLegend(const QString& directory) {
     LayoutProbe chart;
     chart.resize(970, 290);
@@ -77,25 +91,42 @@ void checkLightweightLegend(const QString& directory) {
     chart.setFont(QFont("Microsoft YaHei", 10));
     chart.setStyleSheet("QToolButton { min-width: 30px; min-height: 30px; }");
     auto data = waveforms();
+    QStringList ids;
     const QColor colors[] = {"#4ba278", "#4169e1", "#ff5656", "#ffaf00", "#9370db", "#ff9020", "#00bfc3", "#ff69b4"};
     for (int i = 0; i < data.size(); ++i) {
-        data[i].name = QStringLiteral("CH%1").arg(i + 1);
+        data[i].id = data[i].name = QStringLiteral("CH%1").arg(i + 1);
+        ids.append(data[i].id);
         data[i].color = colors[i];
     }
     CHECK(chart.setSeries(data));
-    chart.setLegendEnabled(true);
+    chart.setLegendEnabled(true, ids);
     chart.setLegendStyle(Chart::LegendStyle::Lightweight);
     chart.show();
     settle();
     CHECK(chart.isValid());
     const auto plot = chart.plotRect();
     const auto uploads = chart.dataUploadCount();
+    auto* bar = chart.findChild<QToolBar*>();
+    CHECK(bar && visibleLegendLabels(bar, Qt::Horizontal) == ids);
+    const QStringList subset{"CH5", "CH8"};
+    chart.setLegendEnabled(true, subset);
+    settle();
+    CHECK(visibleLegendLabels(bar, Qt::Horizontal) == subset);
+    chart.setLegendEnabled(true, ids);
+    settle();
+    CHECK(chart.grab().save(directory + "/legend-expanded.png"));
+    CHECK(visibleLegendLabels(bar, Qt::Horizontal) == ids);
+    auto reversed = ids;
+    std::reverse(reversed.begin(), reversed.end());
+    chart.setLegendEnabled(true, reversed);
+    settle();
+    CHECK(visibleLegendLabels(bar, Qt::Horizontal) == reversed);
+    chart.setLegendEnabled(true, ids);
     chart.setLegendTitle(QStringLiteral("波形显示"));
     chart.setLegendCountVisible(true);
-    chart.setVisibleLegendIds({"0", "1", "2", "4", "6", "7"});
+    chart.setVisibleLegendIds({"CH1", "CH2", "CH3", "CH5", "CH7", "CH8"});
     settle();
-    auto* bar = chart.findChild<QToolBar*>();
-    CHECK(bar && bar->actions().size() == 8);
+    CHECK(visibleLegendLabels(bar, Qt::Horizontal) == ids);
     const QRect legend(bar->parentWidget()->geometry());
     CHECK(legend.bottom() < plot.top() && bar->x() > 0 && bar->geometry().right() < legend.width() - 1);
     CHECK(chart.plotRect() == plot && uploads == chart.dataUploadCount());
@@ -107,7 +138,7 @@ void checkLightweightLegend(const QString& directory) {
     checkLayout(chart);
     for (const auto& label : chart.labels())
         CHECK(!QRectF(label.bounds).translated(label.baseline).intersects(legend));
-    CHECK(chart.setSeriesColor("2", QColor("#ffef66")) && chart.setSeriesColor("6", QColor("#80ffff")));
+    CHECK(chart.setSeriesColor("CH3", QColor("#ffef66")) && chart.setSeriesColor("CH7", QColor("#80ffff")));
     settle();
     CHECK(bar->grab().save(directory + "/legend-pale.png"));
     for (int width : {796, 570, 320}) {
@@ -135,13 +166,14 @@ void checkLightweightLegend(const QString& directory) {
             menu->popup(more->mapToGlobal(QPoint(0, more->height())));
             settle();
             CHECK(menu->isVisible() && menu->grab().save(directory + "/legend-menu.png"));
+            CHECK(visibleLegendLabels(bar, Qt::Horizontal) + visibleLegendLabels(menu, Qt::Vertical) == ids);
             auto* last = bar->actions().last();
             bool toggled = false;
             for (auto* item : menu->findChildren<QToolButton*>()) {
                 if (item->defaultAction() != last || !item->isVisible()) continue;
                 CHECK(item->width() >= item->sizeHint().width());
                 item->click();
-                toggled = !chart.visibleLegendIds().contains("7");
+                toggled = !chart.visibleLegendIds().contains("CH8");
                 break;
             }
             CHECK(toggled);

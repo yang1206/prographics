@@ -709,7 +709,9 @@ void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
     updateCoordinateLayout();
     visibilityChanged();
     const auto current = visibleLegendIds();
-    if (current != previous) emit legendVisibilityChanged(current);
+    // 单独调整展示顺序不会改变用户选择。
+    if (!std::is_permutation(previous.cbegin(), previous.cend(), current.cbegin(), current.cend()))
+        emit legendVisibilityChanged(current);
 }
 bool LineChart::isDrawable(const Series& s) const {
     return s.visible && (!m_legend || m_legend->allows(s.id));

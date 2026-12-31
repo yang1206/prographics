@@ -34,6 +34,7 @@ class SeriesLegend final : public QWidget {
   private:
     class Button;
     class Action;
+    using IdOrder = QHash<QString, qsizetype>;
     struct Entry {
         QAction* action = nullptr;
         QString  name;
@@ -42,6 +43,7 @@ class SeriesLegend final : public QWidget {
         bool     selected = true;
     };
     void    createAction(const QString& id, Entry& entry);
+    void    placeAction(QAction* action);
     void    refresh(Entry& entry);
     void    refreshClassicIcon(Entry& entry);
     void    applyStyle();
@@ -54,7 +56,7 @@ class SeriesLegend final : public QWidget {
 
     std::function<void()>        changed;
     QToolBar                     bar{this};
-    std::optional<QSet<QString>> filter;
+    std::optional<IdOrder>       filter;
     QHash<QString, Entry>        entries;
     QColor                       textColor, panelColor, borderColor;
     bool                         lightweight = false;

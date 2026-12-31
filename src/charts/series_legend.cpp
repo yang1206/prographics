@@ -240,9 +240,14 @@ void SeriesLegend::setSelectedIds(const QStringList& ids) {
 }
 
 void SeriesLegend::restrictTo(std::optional<QStringList> ids) {
-    std::optional<QSet<QString>> next;
-    if (ids)
-        next.emplace(ids->cbegin(), ids->cend());
+    // 记录首次出现的位置。既能按 ID 快速过滤每帧数据，也能识别同一集合的重排。
+    std::optional<IdOrder> next;
+    if (ids) {
+        next.emplace();
+        for (const auto& id : std::as_const(*ids))
+            if (!next->contains(id))
+                next->insert(id, next->size());
+    }
     if (filter == next)
         return;
     filter = std::move(next);
@@ -261,6 +266,11 @@ void SeriesLegend::restrictTo(std::optional<QStringList> ids) {
     if (!soloId.isEmpty() && !entries.contains(soloId)) {
         soloId.clear();
         applySelection(std::exchange(beforeSolo, {}));
+    }
+    // 按原工具栏顺序逐项插入已排好的前缀。保留动作及选择，仅移动逆序项。
+    if (lightweight) {
+        for (auto* action : bar.actions())
+            placeAction(action);
     }
     layoutBar();
 }
@@ -282,9 +292,24 @@ void SeriesLegend::createAction(const QString& id, Entry& entry) {
     action->setObjectName(QStringLiteral("legend.") + id);
     action->setCheckable(true);
     connect(action, &QAction::triggered, this, [this, id] { toggle(id); });
-    bar.addAction(action);
+    placeAction(action);
     if (auto* button = bar.widgetForAction(action))
         button->setCursor(Qt::PointingHandCursor);
+}
+
+void SeriesLegend::placeAction(QAction* action) {
+    if (lightweight && filter) {
+        const auto rank = filter->value(action->data().toString());
+        for (auto* other : bar.actions()) {
+            if (other == action)
+                return;
+            if (filter->value(other->data().toString()) > rank) {
+                bar.insertAction(other, action);
+                return;
+            }
+        }
+    }
+    bar.addAction(action);
 }
 
 bool SeriesLegend::observe(const QString& id, const QString& label, const QColor& color, bool visible) {

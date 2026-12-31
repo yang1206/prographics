@@ -87,6 +87,7 @@ public:
     bool setSeriesVisible(const QString& id, bool visible);
     bool setSeriesColor(const QString& id, const QColor& color);
     /// 默认关闭。单参数版本列出所有已见序列；双参数版本仅列出指定 ID。
+    /// 轻量图例按显式列表中 ID 首次出现的顺序排列，经典图例保留原有添加顺序。
     void setLegendEnabled(bool enabled);
     void setLegendEnabled(bool enabled, const QStringList& ids);
     /// 经典图例保持原有按钮和即时单击。轻量图例支持双击独显及恢复。

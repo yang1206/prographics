@@ -100,6 +100,9 @@ void testLightweightLegend() {
         data[i].y  = {double(i), double(i + 1)};
     }
     const QStringList initial{"A", "B", "C"}, pair{"A", "C"};
+    // 注册顺序与显式顺序不同，且有只在后续快照中出现的序列。
+    CHECK(chart.setSeries({data[2]}) && chart.setSeries({data[1], data[0]}));
+    CHECK(chart.visibleLegendIds() == initial);
     CHECK(chart.setSeries(data) && chart.visibleLegendIds() == initial);
     auto* bar = chart.findChild<QToolBar*>();
     CHECK(bar && bar->actions().size() == 3);
@@ -122,6 +125,16 @@ void testLightweightLegend() {
     CHECK(chart.visibleLegendIds() == pair && notifications == 1);
     CHECK(chart.setSeries({}) && chart.setSeries({data[2], data[0]}) && chart.setSeries(data));
     CHECK(button("C")->isEnabled() && !button("B")->isChecked() && notifications == 1);
+    const QStringList reverse{"C", "B", "A"}, reversePair{"C", "A"};
+    chart.setLegendEnabled(true, {"C", "B", "C", "A", "missing"});
+    CHECK(notifications == 1 && chart.visibleLegendIds() == reversePair && !button("B")->isChecked());
+    const auto actions = bar->actions();
+    auto* retained = button("C");
+    for (int i = 0; i < 5; ++i) {
+        CHECK(chart.setSeries({data[1], data[2], data[0]}));
+        CHECK(bar->actions() == actions && button("C") == retained && notifications == 1);
+    }
+    CHECK(chart.setSeries(data));
 
     const auto key = [&](const QString& id, int code, Qt::KeyboardModifiers modifiers = {}) {
         QKeyEvent press(QEvent::KeyPress, code, modifiers), release(QEvent::KeyRelease, code, modifiers);
@@ -147,6 +160,8 @@ void testLightweightLegend() {
     };
     click("B", true);
     CHECK(notifications == 2 && chart.visibleLegendIds() == QStringList{"B"});
+    chart.setLegendEnabled(true, initial);
+    CHECK(notifications == 2 && chart.visibleLegendIds() == QStringList{"B"});
     chart.setVisibleLegendIds(chart.visibleLegendIds());
     CHECK(chart.setSeries(data));
     key("C", Qt::Key_Return, Qt::ShiftModifier);
@@ -163,6 +178,9 @@ void testLightweightLegend() {
     chart.fitToData();
     CHECK(chart.yRange().min > 2.0); // 不参与图例的 D 仍可绘制。
 
+    // 重排时取消延迟单击，不能误切换移动后占据该位置的项。
+    click("A", false);
+    chart.setLegendEnabled(true, reverse);
     click("C", false);
     QEventLoop loop;
     QTimer::singleShot(QApplication::doubleClickInterval() + 80, &loop, &QEventLoop::quit);
@@ -173,14 +191,16 @@ void testLightweightLegend() {
     CHECK(notifications == 11 && chart.visibleLegendIds() == QStringList{"C"});
     chart.setLegendEnabled(true, initial);
     CHECK(notifications == 12 && button("B")->isChecked() && !button("A")->isChecked());
+    CHECK(chart.visibleLegendIds() == QStringList({"B", "C"}));
     chart.setLegendStyle(LineChart::LegendStyle::Classic);
-    CHECK(notifications == 12 && chart.visibleLegendIds().size() == 2);
+    chart.setLegendEnabled(true, reverse);
+    CHECK(notifications == 12 && chart.visibleLegendIds() == QStringList({"B", "C"}));
     chart.setLegendStyle(LineChart::LegendStyle::Lightweight);
-    CHECK(!button("A")->isChecked() && notifications == 12);
+    CHECK(!button("A")->isChecked() && chart.visibleLegendIds() == QStringList({"C", "B"}) && notifications == 12);
     chart.setVisibleLegendIds({});
     CHECK(notifications == 13 && chart.visibleLegendIds().isEmpty());
     chart.clear();
-    CHECK(chart.setSeries(data) && chart.visibleLegendIds() == initial);
+    CHECK(chart.setSeries(data) && chart.visibleLegendIds() == reverse);
     chart.setLegendEnabled(false);
     CHECK(chart.visibleLegendIds().isEmpty() && notifications == 15);
 }
