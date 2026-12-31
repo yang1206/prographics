@@ -1,7 +1,7 @@
 ﻿#include <algorithm>
 #include <cmath>
+#include <QSet>
 #include "charts/report_renderer_p.h"
-#include "charts/series_legend_p.h"
 #include "line_axis_p.h"
 #include "line_visible_p.h"
 #include "pixel_extrema_p.h"
@@ -132,11 +132,13 @@ void ReportRenderer::line(const LineChart& source) {
     const auto  cfg    = source.config();
     // 图例按输出宽度重新换行，过滤图例和手工隐藏序列使用与屏幕相同的 ID 规则。
     if (options.includeLegend && source.m_legend && !source.panelCount()) {
+        const auto ids = source.visibleLegendIds();
+        const QSet<QString> selected(ids.cbegin(), ids.cend());
         const auto fm   = painter.fontMetrics();
         const int  step = fm.height() + 8;
         int        left = 10, top = 4;
         for (const auto& s : series) {
-            if (!source.m_legend->contains(s.id) || !source.isDrawable(s))
+            if (!s.visible || !selected.contains(s.id))
                 continue;
             const auto text  = fm.elidedText(s.name.isEmpty() ? s.id : s.name, Qt::ElideRight, size.width() - 62);
             const int  width = fm.horizontalAdvance(text) + 42;

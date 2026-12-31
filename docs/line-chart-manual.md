@@ -119,6 +119,23 @@ chart->clear();
 
 图例按 ID 记住选择。新快照、空批次和临时缺少某个 ID 都保留选择。只有当前快照允许显示、用户已选中且有样本的序列才绘制。`setSeriesVisible` 设置当前快照的显示许可，重新允许后沿用用户选择。`clear()` 或关闭图例会清除图例选择，缩小 ID 列表也会清除被移出项的选择。
 
+默认样式 `Classic` 保持即时单击。可选样式 `Lightweight` 用实线和实心圆表示显示，用灰色虚线和空心圆表示隐藏。标题和计数默认关闭，宽度不足时自动让位给图例项。
+
+```cpp
+using Chart = ProGraphics::LineChart;
+chart->setLegendStyle(Chart::LegendStyle::Lightweight);
+chart->setLegendTitle(QStringLiteral("波形显示"));
+chart->setLegendCountVisible(true);
+chart->setLegendEnabled(true, {"A", "B", "C"});
+// 用 setSeries() 注册序列后，按稳定 ID 选择。无需随每帧重新设置。
+chart->setVisibleLegendIds({"A", "C"});
+const QStringList selected = chart->visibleLegendIds();
+```
+
+- 单击等待系统双击间隔后切换，空格或回车立即切换。允许全部隐藏。双击或 Shift+Enter 独显，再次对同一项操作恢复原组合。切换独显目标时保留最初组合。
+- 读取、计数和 `legendVisibilityChanged(const QStringList&)` 均以图例选择为准，独立于快照许可和样本数。返回顺序与图例一致。每次操作使选择集合发生变化时通知一次，单纯更新波形、颜色或许可不会通知。
+- 批量设置只作用于已注册的图例项，忽略重复和未知 ID，空列表清空选择。更新可选范围时，移出的项同时退出恢复列表。移除独显目标会恢复保留项的原选择。新增项默认选中，独显期间新增的项在恢复时选中。
+
 ## 范围与交互
 
 ```cpp

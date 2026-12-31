@@ -212,6 +212,9 @@ struct LineChart::Data {
     SamplingMode samplingMode = SamplingMode::FullResolution;
     int threshold = 64;
     DrawStats drawStats;
+    LegendStyle legendStyle = LegendStyle::Classic;
+    QString legendTitle;
+    bool legendCountVisible = false;
 };
 
 struct LineChart::Layout {
@@ -466,12 +469,15 @@ bool LineChart::setSeries(QVector<Series> series) {
     m_data->streams.fill({}, m_series.size());
     m_data->ordered.clear();
     m_data->appended=false;
+    bool addedSelection = false;
     if (m_legend) {
-        for (const auto& s : std::as_const(m_series)) m_legend->observe(s.id, s.name, s.color, s.visible);
+        for (const auto& s : std::as_const(m_series))
+            addedSelection |= m_legend->observe(s.id, s.name, s.color, s.visible);
     }
     m_data->yBounds=std::move(yBounds);
     m_data->repack=true;
     refreshData(count!=0,true);
+    if (addedSelection) emit legendVisibilityChanged(visibleLegendIds());
     return true;
 }
 
@@ -634,8 +640,10 @@ void LineChart::clear() {
     cancelBoxZoom();
     clearViewHistory();
     setCrosshair({});
+    const bool hadSelection = m_legend && !visibleLegendIds().isEmpty();
     if (m_legend) m_legend->resetEntries();
     setSeries({}); clearCursors();
+    if (hadSelection) emit legendVisibilityChanged({});
 }
 void LineChart::applyTheme(const ChartTheme& theme) {
     if (m_legend) m_legend->setColors(theme.panelText, theme.panelBackground, theme.panelBorder);
@@ -644,12 +652,50 @@ void LineChart::applyTheme(const ChartTheme& theme) {
 
 void LineChart::setLegendEnabled(bool enabled) { configureLegend(enabled,std::nullopt); }
 void LineChart::setLegendEnabled(bool enabled,const QStringList& ids) { configureLegend(enabled,ids); }
+void LineChart::setLegendStyle(LegendStyle style) {
+    if (m_data->legendStyle == style) return;
+    m_data->legendStyle = style;
+    if (!m_legend) return;
+    m_legend->setPresentation(style == LegendStyle::Lightweight, m_data->legendTitle, m_data->legendCountVisible);
+    m_layout->valid = false;
+    updateCoordinateLayout();
+    update();
+}
+
+void LineChart::setLegendTitle(const QString& title) {
+    if (m_data->legendTitle == title) return;
+    m_data->legendTitle = title;
+    if (m_legend && m_data->legendStyle == LegendStyle::Lightweight)
+        m_legend->setPresentation(true, title, m_data->legendCountVisible);
+}
+
+void LineChart::setLegendCountVisible(bool visible) {
+    if (m_data->legendCountVisible == visible) return;
+    m_data->legendCountVisible = visible;
+    if (m_legend && m_data->legendStyle == LegendStyle::Lightweight)
+        m_legend->setPresentation(true, m_data->legendTitle, visible);
+}
+
+QStringList LineChart::visibleLegendIds() const {
+    return m_legend ? m_legend->selectedIds() : QStringList{};
+}
+
+void LineChart::setVisibleLegendIds(const QStringList& ids) {
+    if (m_legend) m_legend->setSelectedIds(ids);
+}
+
 void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
     if (m_panels && enabled) return;
     if (!enabled && !m_legend) return;
+    const auto previous = visibleLegendIds();
     if (enabled) {
         if (!m_legend) {
-            m_legend = new detail::SeriesLegend(this, [this] { visibilityChanged(); });
+            m_legend = new detail::SeriesLegend(this, [this] {
+                visibilityChanged();
+                emit legendVisibilityChanged(visibleLegendIds());
+            });
+            m_legend->setPresentation(m_data->legendStyle == LegendStyle::Lightweight,
+                                      m_data->legendTitle, m_data->legendCountVisible);
             if (theme()) m_legend->setColors(theme()->panelText, theme()->panelBackground, theme()->panelBorder);
         }
         m_legend->restrictTo(std::move(ids));
@@ -662,6 +708,8 @@ void LineChart::configureLegend(bool enabled,std::optional<QStringList> ids) {
     m_layout->valid = false;
     updateCoordinateLayout();
     visibilityChanged();
+    const auto current = visibleLegendIds();
+    if (current != previous) emit legendVisibilityChanged(current);
 }
 bool LineChart::isDrawable(const Series& s) const {
     return s.visible && (!m_legend || m_legend->allows(s.id));
@@ -937,8 +985,8 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
     const auto plot=applyMargins(margins); locate(plot);
     if (legend) {
         const int left=qCeil(pad+(showYName ? yNameMetrics.boundingRect(yName).width()+nameGap : 0));
-        legend->setGeometry(left,qCeil(pad),std::max(0,int(w-pad)-left),
-                              std::clamp(qFloor(plot.top())-qCeil(pad),0,legendHeight));
+        legend->place({left,qCeil(pad),std::max(0,int(w-pad)-left),
+                       std::clamp(qFloor(plot.top())-qCeil(pad),0,legendHeight)});
     }
     layout.labels.clear(); QVector<QRectF> occupied;
     const auto add=[&](const QString& text,const QFont& font,const QColor& color,QPointF anchor,Qt::Alignment alignment) {
@@ -950,7 +998,11 @@ void LineChart::layoutPlot(Layout& layout,QSize extent,Config current,Range xRan
         occupied.append(ink); layout.labels.append(label); return true;
     };
     layout.yTitleIndex=-1;
-    if(showYName && add(yName,yNameFont,cfg.names.y.style.color,{pad,plot.top()-(showY?std::max(gap,yHeight/2+nameGap):gap)},Qt::AlignLeft|Qt::AlignBottom))
+    const bool alignLegend = legend && m_data->legendStyle == LegendStyle::Lightweight && yNameHeight <= legendHeight;
+    const double titleY = alignLegend ? pad + legendHeight / 2.0
+                                     : plot.top() - (showY ? std::max(gap, yHeight / 2 + nameGap) : gap);
+    if (showYName && add(yName, yNameFont, cfg.names.y.style.color, {pad, titleY},
+                         Qt::AlignLeft | (alignLegend ? Qt::AlignVCenter : Qt::AlignBottom)))
         layout.yTitleIndex=layout.labels.size()-1;
     if(showXName) {
         const double center=std::clamp(plot.center().x(),pad+xNameWidth/2,w-pad-xNameWidth/2);

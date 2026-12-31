@@ -9,9 +9,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QRandomGenerator>
 #include <QThread>
+#include <QToolBar>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <cmath>
 #include <cstdlib>
@@ -67,6 +70,88 @@ QVector<Chart::Series> waveforms() {
     }
     return result;
 }
+void checkLightweightLegend(const QString& directory) {
+    LayoutProbe chart;
+    chart.resize(970, 290);
+    style(chart, 11);
+    chart.setFont(QFont("Microsoft YaHei", 10));
+    chart.setStyleSheet("QToolButton { min-width: 30px; min-height: 30px; }");
+    auto data = waveforms();
+    const QColor colors[] = {"#4ba278", "#4169e1", "#ff5656", "#ffaf00", "#9370db", "#ff9020", "#00bfc3", "#ff69b4"};
+    for (int i = 0; i < data.size(); ++i) {
+        data[i].name = QStringLiteral("CH%1").arg(i + 1);
+        data[i].color = colors[i];
+    }
+    CHECK(chart.setSeries(data));
+    chart.setLegendEnabled(true);
+    chart.setLegendStyle(Chart::LegendStyle::Lightweight);
+    chart.show();
+    settle();
+    CHECK(chart.isValid());
+    const auto plot = chart.plotRect();
+    const auto uploads = chart.dataUploadCount();
+    chart.setLegendTitle(QStringLiteral("波形显示"));
+    chart.setLegendCountVisible(true);
+    chart.setVisibleLegendIds({"0", "1", "2", "4", "6", "7"});
+    settle();
+    auto* bar = chart.findChild<QToolBar*>();
+    CHECK(bar && bar->actions().size() == 8);
+    const QRect legend(bar->parentWidget()->geometry());
+    CHECK(legend.bottom() < plot.top() && bar->x() > 0 && bar->geometry().right() < legend.width() - 1);
+    CHECK(chart.plotRect() == plot && uploads == chart.dataUploadCount());
+    CHECK(chart.grab().save(directory + "/legend.png"));
+    for (auto* action : bar->actions()) {
+        auto* item = bar->widgetForAction(action);
+        CHECK(item && item->isVisible() && bar->contentsRect().contains(item->geometry()));
+    }
+    checkLayout(chart);
+    for (const auto& label : chart.labels())
+        CHECK(!QRectF(label.bounds).translated(label.baseline).intersects(legend));
+    CHECK(chart.setSeriesColor("2", QColor("#ffef66")) && chart.setSeriesColor("6", QColor("#80ffff")));
+    settle();
+    CHECK(bar->grab().save(directory + "/legend-pale.png"));
+    for (int width : {796, 570, 320}) {
+        chart.resize(width, 270);
+        settle();
+        CHECK(chart.grab().save(directory + QStringLiteral("/legend-%1.png").arg(width)));
+        auto* more = bar->findChild<QToolButton*>("qt_toolbar_ext_button");
+        CHECK(more && (more->isVisible() == (width < 796)));
+        if (more->isVisible()) {
+            CHECK(more->isEnabled() && bar->childAt(more->geometry().center()) == more);
+            CHECK(more->visibleRegion().boundingRect().width() >= more->iconSize().width());
+        }
+        for (auto* action : bar->actions()) {
+            auto* item = bar->widgetForAction(action);
+            if (item->isVisible()) {
+                CHECK(item->width() >= item->sizeHint().width());
+                CHECK(!more->isVisible() || item->geometry().right() < more->x());
+            } else {
+                CHECK(more->isVisible() && more->menu() && more->menu()->actions().contains(action));
+            }
+        }
+        if (width == 320) {
+            auto* menu = more->menu();
+            CHECK(menu);
+            menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+            settle();
+            CHECK(menu->isVisible() && menu->grab().save(directory + "/legend-menu.png"));
+            auto* last = bar->actions().last();
+            bool toggled = false;
+            for (auto* item : menu->findChildren<QToolButton*>()) {
+                if (item->defaultAction() != last || !item->isVisible()) continue;
+                CHECK(item->width() >= item->sizeHint().width());
+                item->click();
+                toggled = !chart.visibleLegendIds().contains("7");
+                break;
+            }
+            CHECK(toggled);
+            menu->hide();
+        }
+        checkLayout(chart, false);
+    }
+    CHECK(chart.dataUploadCount() == uploads);
+}
+
 void checkLinkedPanelLabels() {
     LayoutProbe grid;
     grid.resize(1200,600);
@@ -174,6 +259,7 @@ int main(int argc,char** argv) {
     if(argc>1) {
         checkExplicitGridTransition();
         const QString directory=QString::fromLocal8Bit(argv[1]); CHECK(QDir().mkpath(directory)); QJsonArray observations;
+        checkLightweightLegend(directory);
         checkPrpdReset(directory);
         struct Case { const char* name; QSize size; int font; Chart::Range x,y; };
         const Case cases[]={{"normal",{800,500},12,{0,400},{-0.4,1.2}},

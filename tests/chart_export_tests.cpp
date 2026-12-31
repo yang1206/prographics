@@ -117,6 +117,16 @@ bool lines(const QTemporaryDir& dir) {
     CHECK(labels.contains(QStringLiteral("通道 1")) && !labels.contains(QStringLiteral("通道 8")));
     CHECK(labels.contains(QStringLiteral("上限")));
     CHECK(labels.contains("50 Hz") && labels.contains(QStringLiteral("ΔY")));
+    const auto selection = c.visibleLegendIds();
+    c.setLegendStyle(LineChart::LegendStyle::Lightweight);
+    c.setVisibleLegendIds({"CH1", "CH3", "CH8"});
+    const auto filtered = dir.filePath("legend.svg");
+    CHECK(success(ChartExport::save(c, filtered, o)));
+    const auto legend = read(filtered);
+    CHECK(legend.contains(QStringLiteral("通道 1").toUtf8()) && legend.contains(QStringLiteral("通道 3").toUtf8()));
+    CHECK(!legend.contains(QStringLiteral("通道 2").toUtf8()) && !legend.contains(QStringLiteral("通道 8").toUtf8()));
+    c.setVisibleLegendIds(selection);
+    c.setLegendStyle(LineChart::LegendStyle::Classic);
     auto minimal          = o;
     minimal.includeLegend = minimal.includeAnnotations = minimal.includeCursors = false;
     const auto plain                                                            = dir.filePath("plain.svg");

@@ -2,6 +2,7 @@
 #include "prographics/charts/coordinate/coordinate2d.h"
 #include <QColor>
 #include <QJsonObject>
+#include <QStringList>
 #include <QVector>
 #include <memory>
 
@@ -88,6 +89,16 @@ public:
     /// 默认关闭。单参数版本列出所有已见序列；双参数版本仅列出指定 ID。
     void setLegendEnabled(bool enabled);
     void setLegendEnabled(bool enabled, const QStringList& ids);
+    /// 经典图例保持原有按钮和即时单击。轻量图例支持双击独显及恢复。
+    enum class LegendStyle { Classic, Lightweight };
+    void setLegendStyle(LegendStyle style);
+    /// 仅轻量图例显示标题和选中数，默认均不显示。
+    void setLegendTitle(const QString& title);
+    void setLegendCountVisible(bool visible);
+    /// 按图例顺序读取交互选择，独立于 Series::visible。未启用时返回空列表。
+    QStringList visibleLegendIds() const;
+    /// 替换当前图例选择，忽略未知及重复 ID。空列表隐藏所有参与图例的序列。
+    void setVisibleLegendIds(const QStringList& ids);
 
     /// 单图和子图共用轴策略。对数轴只接受正值，配置和数据校验失败时保留原状态。
     bool setAxisOptions(Qt::Orientation axis, const AxisOptions& options);
@@ -180,6 +191,7 @@ signals:
     void crosshairChanged();
     void axisOptionsChanged();
     void annotationsChanged();
+    void legendVisibilityChanged(const QStringList& ids);
 
 protected:
     bool event(QEvent* event) override;

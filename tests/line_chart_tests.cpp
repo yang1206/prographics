@@ -5,7 +5,9 @@
 #include <QToolButton>
 #include <QMouseEvent>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLayout>
+#include <QTimer>
 #include <QWheelEvent>
 #include <cmath>
 #include <cstdlib>
@@ -83,6 +85,104 @@ void testLegendButtons() {
     CHECK(bar->actions().size()==batch.size());
     for (int i=0;i<batch.size();++i)
         CHECK(bar->actions().at(i)->objectName()=="legend."+batch.at(i).id);
+}
+
+void testLightweightLegend() {
+    LineChart chart;
+    chart.resize(900, 480);
+    chart.setLegendStyle(LineChart::LegendStyle::Lightweight);
+    chart.setLegendTitle(QStringLiteral("波形显示"));
+    chart.setLegendCountVisible(true);
+    chart.setLegendEnabled(true, {"A", "B", "C", "A", "missing"});
+    QVector<LineChart::Series> data(4);
+    for (int i = 0; i < data.size(); ++i) {
+        data[i].id = QString(QChar('A' + i));
+        data[i].y  = {double(i), double(i + 1)};
+    }
+    const QStringList initial{"A", "B", "C"}, pair{"A", "C"};
+    CHECK(chart.setSeries(data) && chart.visibleLegendIds() == initial);
+    auto* bar = chart.findChild<QToolBar*>();
+    CHECK(bar && bar->actions().size() == 3);
+    const auto button = [&](const QString& id) {
+        auto* action = bar->findChild<QAction*>("legend." + id);
+        auto* item   = action ? qobject_cast<QToolButton*>(bar->widgetForAction(action)) : nullptr;
+        CHECK(item && item->focusPolicy() == Qt::StrongFocus);
+        return item;
+    };
+    int notifications = 0;
+    QObject::connect(&chart, &LineChart::legendVisibilityChanged, [&](const QStringList& ids) {
+        CHECK(ids == chart.visibleLegendIds());
+        ++notifications;
+    });
+    const auto plot = chart.plotRect();
+    chart.setVisibleLegendIds({"C", "missing", "C", "D", "A"});
+    chart.setVisibleLegendIds(pair);
+    CHECK(notifications == 1 && chart.visibleLegendIds() == pair && !button("B")->isChecked());
+    CHECK(chart.setSeriesVisible("C", false) && !button("C")->isEnabled());
+    CHECK(chart.visibleLegendIds() == pair && notifications == 1);
+    CHECK(chart.setSeries({}) && chart.setSeries({data[2], data[0]}) && chart.setSeries(data));
+    CHECK(button("C")->isEnabled() && !button("B")->isChecked() && notifications == 1);
+
+    const auto key = [&](const QString& id, int code, Qt::KeyboardModifiers modifiers = {}) {
+        QKeyEvent press(QEvent::KeyPress, code, modifiers), release(QEvent::KeyRelease, code, modifiers);
+        QApplication::sendEvent(button(id), &press);
+        QApplication::sendEvent(button(id), &release);
+    };
+    const auto click = [&](const QString& id, bool twice) {
+        auto* item = button(id);
+        const auto pos = QPointF(item->rect().center());
+        const auto send = [&](QEvent::Type type) {
+            QMouseEvent event(type, pos, item->mapToGlobal(pos), Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, {});
+            QApplication::sendEvent(item, &event);
+        };
+        const auto before = notifications;
+        send(QEvent::MouseButtonPress);
+        send(QEvent::MouseButtonRelease);
+        CHECK(notifications == before);
+        if (twice) {
+            send(QEvent::MouseButtonDblClick);
+            send(QEvent::MouseButtonRelease);
+        }
+    };
+    click("B", true);
+    CHECK(notifications == 2 && chart.visibleLegendIds() == QStringList{"B"});
+    chart.setVisibleLegendIds(chart.visibleLegendIds());
+    CHECK(chart.setSeries(data));
+    key("C", Qt::Key_Return, Qt::ShiftModifier);
+    CHECK(notifications == 3 && chart.visibleLegendIds() == QStringList{"C"});
+    click("C", true);
+    CHECK(notifications == 4 && chart.visibleLegendIds() == pair);
+    key("A", Qt::Key_Space);
+    key("C", Qt::Key_Return);
+    CHECK(notifications == 6 && chart.visibleLegendIds().isEmpty());
+    key("A", Qt::Key_Enter, Qt::ShiftModifier);
+    key("A", Qt::Key_Enter, Qt::ShiftModifier);
+    CHECK(notifications == 8 && chart.visibleLegendIds().isEmpty());
+    CHECK(chart.plotRect() == plot);
+    chart.fitToData();
+    CHECK(chart.yRange().min > 2.0); // 不参与图例的 D 仍可绘制。
+
+    click("C", false);
+    QEventLoop loop;
+    QTimer::singleShot(QApplication::doubleClickInterval() + 80, &loop, &QEventLoop::quit);
+    loop.exec();
+    CHECK(notifications == 9 && chart.visibleLegendIds() == QStringList{"C"});
+    click("B", true);
+    chart.setLegendEnabled(true, {"A", "C"});
+    CHECK(notifications == 11 && chart.visibleLegendIds() == QStringList{"C"});
+    chart.setLegendEnabled(true, initial);
+    CHECK(notifications == 12 && button("B")->isChecked() && !button("A")->isChecked());
+    chart.setLegendStyle(LineChart::LegendStyle::Classic);
+    CHECK(notifications == 12 && chart.visibleLegendIds().size() == 2);
+    chart.setLegendStyle(LineChart::LegendStyle::Lightweight);
+    CHECK(!button("A")->isChecked() && notifications == 12);
+    chart.setVisibleLegendIds({});
+    CHECK(notifications == 13 && chart.visibleLegendIds().isEmpty());
+    chart.clear();
+    CHECK(chart.setSeries(data) && chart.visibleLegendIds() == initial);
+    chart.setLegendEnabled(false);
+    CHECK(chart.visibleLegendIds().isEmpty() && notifications == 15);
 }
 
 void testSeriesLookup() {
@@ -307,6 +407,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     testCursorSearch();
     testLegendButtons();
+    testLightweightLegend();
     testPanels();
     testSeriesLookup();
     LineChart manual;
